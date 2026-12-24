@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "PiantorCompanion",
+    name: "KeyboardCompanion",
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "CompanionCore"),
-        .executableTarget(name: "PiantorCompanion", dependencies: ["CompanionCore"]),
+        .executableTarget(name: "KeyboardCompanion", dependencies: ["CompanionCore"]),
     ]
 )

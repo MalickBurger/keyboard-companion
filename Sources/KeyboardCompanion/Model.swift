@@ -146,6 +146,7 @@ final class CompanionModel: ObservableObject {
             status = .ready("Piantor Pro (sample)")
             return
         }
+        // The app was called Piantor Companion at first, and its data stayed where it was.
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("PiantorCompanion")
         store = CountsStore(url: folder.appendingPathComponent("totals.json"))

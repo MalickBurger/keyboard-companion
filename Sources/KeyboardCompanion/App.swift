@@ -91,7 +91,7 @@ final class OverlayController {
 }
 
 @main
-struct PiantorCompanionApp: App {
+struct KeyboardCompanionApp: App {
     @StateObject private var model: CompanionModel
     @StateObject private var practice = PracticeModel()
     @StateObject private var updater = FirmwareUpdater()
@@ -138,7 +138,7 @@ struct PiantorCompanionApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Piantor Companion", id: "main") {
+        Window("Keyboard Companion", id: "main") {
             MainView().environmentObject(model).environmentObject(practice).environmentObject(updater)
         }
         .windowStyle(.hiddenTitleBar)

@@ -52,7 +52,7 @@ struct MenuView: View {
             Divider().padding(.horizontal, 8)
             numbers
             Divider().padding(.horizontal, 8)
-            MenuRow("Quit Piantor Companion", icon: "power", detail: "⌘Q") { NSApp.terminate(nil) }
+            MenuRow("Quit Keyboard Companion", icon: "power", detail: "⌘Q") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
         }
         .padding(10)

@@ -102,7 +102,7 @@ public enum TimingFile {
 
     public static func render(_ terms: [Int: Int], cols: Int, names: [Int: String]) -> String {
         var text = """
-        // Per-key tapping terms, written by Piantor Companion's timing advice (the Timing page).
+        // Per-key tapping terms, written by Keyboard Companion's timing advice (the Timing page).
         // Each entry is {matrix row, matrix column, milliseconds}; keys not listed use TAPPING_TERM.
         // Remove the entries (keep the last line) to go back to one time for every key.
         #pragma once

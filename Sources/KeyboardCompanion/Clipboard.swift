@@ -621,7 +621,7 @@ struct ClipboardView: View {
             }
         } content: {
             if clipboard.isOn, clipboard.access != .allowed {
-                Notice(tone: .warning, text: "macOS has to allow this once. Under “Paste from Other Apps”, choose Allow for Piantor Companion. Nothing is kept until then.",
+                Notice(tone: .warning, text: "macOS has to allow this once. Under “Paste from Other Apps”, choose Allow for Keyboard Companion. Nothing is kept until then.",
                        button: "Open System Settings") { ClipboardModel.openPrivacySettings() }
             } else if clipboard.isLocked {
                 Notice(tone: .warning, text: "Your saved copies are still locked, because macOS wasn't allowed to give this app their key. New ones are kept only until the app quits.",

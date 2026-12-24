@@ -1,4 +1,4 @@
-# Piantor Companion
+# Keyboard Companion
 
 A menu bar app for my [Piantor Pro](https://github.com/beekeeb/piantor) keyboard. It shows the keyboard's layers, counts key use, keeps a clipboard history and takes dictation. It only works with a keyboard that runs my firmware.
 
@@ -9,17 +9,17 @@ It needs macOS 14 or later, and macOS 26 or later for dictation. Building it nee
 There is nothing ready-made to download: your Mac builds the app from the source here. It uses no other packages, and no administrator password is needed.
 
 ```bash
-git clone https://github.com/MalickBurger/piantor-companion.git
-cd piantor-companion
+git clone https://github.com/MalickBurger/keyboard-companion.git
+cd keyboard-companion
 swift build -c release
 ```
 
 Then put the program in the app's folder, sign it for this Mac, and open it:
 
 ```bash
-ditto .build/release/PiantorCompanion "Piantor Companion.app/Contents/MacOS/PiantorCompanion"
-codesign --force --sign - "Piantor Companion.app"
-open "Piantor Companion.app"
+ditto .build/release/KeyboardCompanion "Keyboard Companion.app/Contents/MacOS/KeyboardCompanion"
+codesign --force --sign - "Keyboard Companion.app"
+open "Keyboard Companion.app"
 ```
 
 You can drag the app to any folder, such as Applications in your home folder.

@@ -8,6 +8,7 @@ import Security
 /// This app is signed without a certificate, so to macOS every new build is another app: it asks
 /// once after each update, and "Always Allow" settles it until the next.
 public enum ClipboardKey {
+    /// The app's first name: another would leave the saved copies without their key.
     public static let service = "Piantor Companion clipboard history"
 
     public struct Refused: LocalizedError {
