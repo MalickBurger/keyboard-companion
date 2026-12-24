@@ -115,6 +115,18 @@ public enum Sample {
         return [0: counts]
     }
 
+    /// A second Mac, as if its totals had come through the keyboard: quieter, and up to yesterday.
+    public static func addOtherMac(to store: CountsStore, now: Date = Date()) {
+        let work = CountsStore(url: nil)
+        work.name = "Work"
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
+        work.note(keymap: fullKeymap, cols: cols, on: yesterday)
+        addTypingDay(to: work, now: yesterday)
+        for page in work.pages(last: 5, titled: 0, now: yesterday) {
+            if let content = work.content(of: page) { _ = store.take(page, content) }
+        }
+    }
+
     /// Made-up typing for previews: a week of days with hours of typing, tap timings and a few
     /// misfires, so the rhythm and timing screens have something to show.
     public static func addTypingDay(to store: CountsStore, now: Date = Date()) {

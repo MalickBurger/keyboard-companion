@@ -7,14 +7,17 @@ import SwiftUI
 struct DuplicatesView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
+    @Binding var source: CountsStore.Source
 
     var body: some View {
         let _ = model.totalsVersion
         let store = model.store
-        let since = store.countedSince
-        let found = symbols(since: since)
+        let source = model.source(source, watched: true)
+        let since = store.countedSince(source)
+        let found = symbols(source, since: since)
         let oneSided = found.duplicates.filter { symbol in symbol.favourite.map { $0.way.count == symbol.total } ?? false }.count
         Page(title: "Duplicates", note: since.map { "Symbols you can type in more than one way · compared since \(Words.shortDay($0))" } ?? "Symbols you can type in more than one way") {
+            SourcePicker(source: $source, watched: true)
             PeriodPicker(period: $period)
         } content: {
             if model.countsRoutes == false {
@@ -32,7 +35,7 @@ struct DuplicatesView: View {
                 ForEach(found.duplicates) { symbol in card(symbol) }
             }
             if !found.single.isEmpty {
-                Card(title: "Shortcuts with no twin", info: "Counted on this Mac only, while the app is connected. A tap/hold key counts its taps. Where a symbol is on a key and on a shortcut that starts from that key, the shortcut's uses are taken off the key's count. After a key moves, its symbol is compared from that day.") {
+                Card(title: "Shortcuts with no twin", info: "Counted while the app is open. A tap/hold key counts its taps. Where a symbol is on a key and on a shortcut that starts from that key, the shortcut's uses are taken off the key's count. After a key moves, its symbol is compared from that day.") {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                         ForEach(found.single) { symbol in
                             HStack(spacing: 6) {
@@ -56,7 +59,7 @@ struct DuplicatesView: View {
 
     /// Every symbol with its ways. One whose key was moved is compared from that day, for all its
     /// ways; the others from the day shortcuts were first counted.
-    private func symbols(since: String?) -> (duplicates: [Routes.Symbol], single: [Routes.Symbol]) {
+    private func symbols(_ source: CountsStore.Source, since: String?) -> (duplicates: [Routes.Symbol], single: [Routes.Symbol]) {
         let store = model.store
         let map = model.shownKeymap
         let changed = Dictionary(uniqueKeysWithValues: map.indices.map { ($0, store.restarted(layer: $0, .all)) })
@@ -64,13 +67,13 @@ struct DuplicatesView: View {
         let combos = model.shortcuts.combos
         var found: [String: (duplicates: [Routes.Symbol], single: [Routes.Symbol])] = [:]
         for day in Set(starts.values).union([since ?? ""]) {
-            let uses = store.routeUses(period, since: day)
+            let uses = store.routeUses(period, source: source, since: day)
             found[day] = Routes.symbols(
                 shortcuts: Routes.named(store.routeList, uses: uses, combos: combos),
                 triggers: Routes.triggers(store.routeList, uses: uses),
                 keymap: map, keys: model.shownKeys, cols: model.shownCols,
-                presses: store.totals(period, holds: false, since: day, byLabel: true),
-                holds: store.totals(period, holds: true, since: day, byLabel: true))
+                presses: store.totals(period, holds: false, source: source, since: day, alongside: .shortcuts, byLabel: true),
+                holds: store.totals(period, holds: true, source: source, since: day, alongside: .shortcuts, byLabel: true))
         }
         // The same symbols in the same order each time; only the counts differ.
         guard let usual = found[since ?? ""] else { return ([], []) }

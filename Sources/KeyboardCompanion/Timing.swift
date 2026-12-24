@@ -6,6 +6,7 @@ import SwiftUI
 struct TimingView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
+    @Binding var source: CountsStore.Source
     /// Suggestions left out when saving; all are in unless you untick them.
     @State private var skipped: Set<Int> = []
     @State private var problem: String?
@@ -39,11 +40,12 @@ struct TimingView: View {
     }
 
     private var items: [Item] {
+        let source = model.source(source, watched: true)
         let terms = model.store.terms
         let saved = model.savedTimings
         let base = model.shownKeymap.first ?? []
         return positions.map { at in
-            let key = model.store.timing(period, position: at)
+            let key = model.store.timing(period, source: source, position: at)
             let term = terms[at] ?? saved[at] ?? 150
             return Item(advice: TimingAdvice(position: at, bands: key.bands, term: term, holds: key.holds,
                                              heldThenBackspace: key.heldThenBackspace, heldAlone: key.heldAlone),
@@ -59,6 +61,7 @@ struct TimingView: View {
         let pending = items.filter { $0.pending != nil }.count
         let chosen = suggested.filter { !skipped.contains($0.id) }
         Page(title: "Timing", note: "How long you hold each key for a tap, against the limit where it becomes a hold") {
+            SourcePicker(source: $source, watched: true)
             PeriodPicker(period: $period)
         } content: {
             if let problem {
@@ -87,7 +90,7 @@ struct TimingView: View {
                 }
             }
             if !others.isEmpty {
-                Card(title: suggested.isEmpty ? "Your keys" : "The other keys", info: "Advice needs \(TimingAdvice.minimumTaps) taps of a key, and starts again when its limit changes. Counts cover typing on this Mac only.") {
+                Card(title: suggested.isEmpty ? "Your keys" : "The other keys", info: "Advice needs \(TimingAdvice.minimumTaps) taps of a key, and starts again when its limit changes. Only typing while the app was open counts.") {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 32), GridItem(.flexible())], spacing: 12) {
                         ForEach(others) { other($0) }
                     }

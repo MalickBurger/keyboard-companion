@@ -53,9 +53,19 @@ struct SettingsView: View {
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    Card(title: "Your totals") {
-                        Text("Kept on this Mac: how often each key was pressed, by day. Never what you typed or in what order.")
+                    Card(title: "Your totals", info: "The keyboard carries the last two months of each Mac's totals. A Mac adds its own every ten minutes while you type, and picks up the others' when you plug the keyboard in.") {
+                        Text("How often each key was pressed, by day, never what you typed or in what order. Kept on your Macs and on the keyboard, which carries them between the Macs.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Text("Name of this Mac")
+                            Spacer()
+                            MacNameField()
+                        }
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Other Macs")
+                            Spacer()
+                            Text(otherMacs).foregroundStyle(.secondary).lineLimit(1).help(otherMacs)
+                        }
                         HStack {
                             Text(model.lastCollected.map { "Last collected at \($0.formatted(date: .omitted, time: .shortened))" } ?? "Collected once a minute")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -72,12 +82,43 @@ struct SettingsView: View {
         }
         .confirmationDialog("Erase collected totals?", isPresented: $confirmErase) {
             Button("Erase everything", role: .destructive) { model.eraseTotals() }
-            if model.store.hasAway {
-                Button("Erase away totals only", role: .destructive) { model.discardAway() }
-            }
         } message: {
-            Text("This can't be undone. Away totals still on the keyboard arrive the next time it connects.")
+            Text("This can't be undone. It erases the totals on this Mac and on the keyboard. Your other Macs keep what they have, and share their own typing again when the keyboard is next plugged in there.")
         }
+    }
+
+    /// The other Macs and how far their totals go, or why there are none.
+    private var otherMacs: String {
+        let _ = model.totalsVersion
+        if model.isReady, !model.sharesTotals { return "After the firmware update" }
+        let macs = model.store.macs.map { mac in mac.until.map { "\(mac.name), up to \(Words.shortDay($0))" } ?? mac.name }
+        return macs.isEmpty ? "None yet" : macs.joined(separator: " · ")
+    }
+}
+
+/// The name your other Macs show for this one: the computer's own until you give it another.
+private struct MacNameField: View {
+    @EnvironmentObject private var model: CompanionModel
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Name of this Mac", text: $text, prompt: Text(model.store.computerName))
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 190)
+            .focused($focused)
+            .onAppear { text = model.store.name }
+            .onSubmit(save)
+            .onChange(of: focused) { if !focused { save() } }
+            .onDisappear(perform: save)
+            .help("What your other Macs call this one, such as Home or Work")
+    }
+
+    private func save() {
+        guard text != model.store.name else { return }
+        model.renameMac(text)
+        text = model.store.name
     }
 }
 

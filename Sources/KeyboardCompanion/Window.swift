@@ -39,7 +39,7 @@ struct MainView: View {
     @EnvironmentObject private var model: CompanionModel
     /// One period and one source for all the stats pages, so they stay put as you move between them.
     @State var period = CountsStore.Period.week
-    @State var source = CountsStore.Source.both
+    @State var source = CountsStore.Source.all
     /// Where the pages start, for the preview pictures.
     var mode = HeatmapMode.presses
     var layer = 0
@@ -69,9 +69,9 @@ struct MainView: View {
         case .clipboard: ClipboardView(clipboard: model.clipboard)
         case .heatmap: HeatmapView(period: $period, source: $source, mode: mode, layer: layer)
         case .fingers: FingersView(period: $period, source: $source)
-        case .timing: TimingView(period: $period)
-        case .rhythm: RhythmView(period: $period)
-        case .duplicates: DuplicatesView(period: $period)
+        case .timing: TimingView(period: $period, source: $source)
+        case .rhythm: RhythmView(period: $period, source: $source)
+        case .duplicates: DuplicatesView(period: $period, source: $source)
         case .update: UpdateView()
         case .settings: SettingsView()
         }
@@ -159,17 +159,54 @@ struct PeriodPicker: View {
     var body: some View { Segmented(selection: $period).frame(width: 258) }
 }
 
+/// Whose typing the page shows. `watched`: the page needs counts that only an app collects, so what
+/// the keyboard counted by itself isn't a choice there.
 struct SourcePicker: View {
+    @EnvironmentObject private var model: CompanionModel
     @Binding var source: CountsStore.Source
-    var enabled = true
+    var watched = false
 
     var body: some View {
-        Segmented(selection: $source)
-            .frame(width: 204)
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.4)
-            .help(enabled ? "Away: counted on the keyboard while this app wasn't connected, such as on another computer"
-                  : "Counted on this Mac only")
+        let _ = model.totalsVersion
+        let choices = model.sources(watched: watched)
+        let shown = model.source(source, watched: watched)
+        Menu {
+            Picker("Whose typing", selection: Binding(get: { shown }, set: { source = $0 })) {
+                ForEach(choices, id: \.source) { Text($0.title).tag($0.source) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                Text(choices.first { $0.source == shown }?.title ?? "").lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 11)
+            .frame(width: 156, height: 28)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.well))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Whose typing to show. Your Macs' totals travel with the keyboard, so a Mac is up to date as of when the keyboard was last plugged in there.")
+        .accessibilityLabel("Whose typing")
+    }
+}
+
+extension CompanionModel {
+    /// Everything together, this Mac, the others by name, and what the keyboard counted by itself.
+    func sources(watched: Bool) -> [(source: CountsStore.Source, title: String)] {
+        [(.all, "All Macs"), (.here, "This Mac")] + store.macs.map { (.mac($0.id), $0.name) }
+            + (!watched && store.hasAway ? [(.away, "Without the app")] : [])
+    }
+
+    /// The chosen source where the page has it, else everything.
+    func source(_ chosen: CountsStore.Source, watched: Bool = false) -> CountsStore.Source {
+        sources(watched: watched).contains { $0.source == chosen } ? chosen : .all
     }
 }
 

@@ -22,11 +22,12 @@ public enum Wire {
         case hello = 0x01, keymap = 0x02, counts = 0x03, setLayer = 0x04
         case awaySummary = 0x05, awayCounts = 0x06, awayClear = 0x07, boot = 0x08, timing = 0x09
         case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C
-        case layersEvent = 0x10, capsEvent = 0x11, recordingEvent = 0x12, pickerEvent = 0x13, pickerKeyEvent = 0x14, searchEvent = 0x15, talkEvent = 0x16, unknown = 0xFF
+        case layersEvent = 0x10, capsEvent = 0x11, recordingEvent = 0x12, pickerEvent = 0x13, pickerKeyEvent = 0x14, searchEvent = 0x15, talkEvent = 0x16
+        case notebookList = 0x20, notebookRead = 0x21, notebookFill = 0x22, notebookSave = 0x23, notebookForget = 0x24, unknown = 0xFF
     }
 
     public enum Message: Equatable {
-        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false)
+        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false, notebook: Bool = false)
         case keymap(layer: Int, chunk: Int, keycodes: [UInt16])
         case counts(layer: Int, chunk: Int, kind: Int, counts: [UInt16])
         case setLayer(layer: Int, on: Bool)
@@ -54,6 +55,13 @@ public enum Wire {
         /// The talk key is held, or let go of.
         case talk(Bool)
         case pasted(ok: Bool)
+        /// Pages of the notebook in use, from `from` on; `next` is where to go on from.
+        case notebookList(from: Int, next: Int, pages: [Int: PageName])
+        case notebookRead(page: Int, at: Int, bytes: [UInt8])
+        case notebookFilled(at: Int)
+        /// A page is taken, and will be stored at the next pause in typing.
+        case notebookSave(page: Int, ok: Bool)
+        case notebookForgotten(page: Int)
         case unknown
     }
 
@@ -97,6 +105,17 @@ public enum Wire {
     public static func routes(chunk: Int) -> [UInt8] { report([Command.routes.rawValue, UInt8(chunk)]) }
     public static func sameFinger(chunk: Int) -> [UInt8] { report([Command.sameFinger.rawValue, UInt8(chunk)]) }
 
+    public static let notebookPages = 256
+    public static let pageSize = 4096
+    static let perRead = 27, perFill = 28
+    private static func low(_ n: Int) -> UInt8 { UInt8(n & 0xFF) }
+    private static func high(_ n: Int) -> UInt8 { UInt8(n >> 8 & 0xFF) }
+    public static func notebookList(from: Int) -> [UInt8] { report([Command.notebookList.rawValue, low(from), high(from)]) }
+    public static func notebookRead(page: Int, at: Int) -> [UInt8] { report([Command.notebookRead.rawValue, UInt8(page), low(at), high(at)]) }
+    public static func notebookFill(at: Int, _ bytes: Data) -> [UInt8] { report([Command.notebookFill.rawValue, low(at), high(at)] + bytes.prefix(perFill)) }
+    public static func notebookSave(page: Int) -> [UInt8] { report([Command.notebookSave.rawValue, UInt8(page)]) }
+    public static func notebookForget(page: Int) -> [UInt8] { report([Command.notebookForget.rawValue, UInt8(page)]) }
+
     static func u16(_ r: [UInt8], _ at: Int) -> UInt16 { UInt16(r[at]) | UInt16(r[at + 1]) << 8 }
     static func u32(_ r: [UInt8], _ at: Int) -> UInt32 {
         (0..<4).reduce(UInt32(0)) { $0 | UInt32(r[at + $1]) << (8 * UInt32($1)) }
@@ -108,7 +127,7 @@ public enum Wire {
         switch command {
         case .hello:
             return .hello(version: Int(r[2]), layers: Int(r[3]), rows: Int(r[4]), cols: Int(r[5]),
-                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0)
+                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0, notebook: r[17] & 8 != 0)
         case .keymap:
             let n = min(Int(r[4]), perChunk)
             return .keymap(layer: Int(r[2]), chunk: Int(r[3]), keycodes: (0..<n).map { u16(r, 5 + 2 * $0) })
@@ -154,6 +173,20 @@ public enum Wire {
             return .talk(r[2] != 0)
         case .paste:
             return .pasted(ok: r[2] != 0 || r[3] != 0)  // told to forget it, there was nothing to press
+        case .notebookList:
+            let n = min(Int(r[4]), 2)
+            return .notebookList(from: Int(u16(r, 2)), next: Int(u16(r, 5)), pages: (0..<n).reduce(into: [:]) { pages, i in
+                let at = 7 + 11 * i
+                pages[Int(r[at])] = PageName(mac: u32(r, at + 1), day: Int(u16(r, at + 9)), version: u32(r, at + 5))
+            })
+        case .notebookRead:
+            return .notebookRead(page: Int(r[2]), at: Int(u16(r, 3)), bytes: Array(r[5..<(5 + perRead)]))
+        case .notebookFill:
+            return .notebookFilled(at: Int(u16(r, 2)))
+        case .notebookSave:
+            return .notebookSave(page: Int(r[2]), ok: r[3] != 0)
+        case .notebookForget:
+            return .notebookForgotten(page: Int(r[2]))
         case .unknown:
             return .unknown
         }

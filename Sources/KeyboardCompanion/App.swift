@@ -223,10 +223,10 @@ enum Previews {
         quick.recentMs = [600, 700]
         practice.showForPreview("(", records: ["(": record, "=": quick, "{": record])
         /// The app's window showing one section, at the size it opens with.
-        func main(_ section: AppSection, _ name: String, period: CountsStore.Period = .week, mode: HeatmapMode = .presses,
+        func main(_ section: AppSection, _ name: String, period: CountsStore.Period = .week, source: CountsStore.Source = .all, mode: HeatmapMode = .presses,
                   layer: Int = 0, updater: FirmwareUpdater? = nil) {
             model.section = section
-            window(MainView(period: period, mode: mode, layer: layer)
+            window(MainView(period: period, source: source, mode: mode, layer: layer)
                 .frame(width: 1280, height: 820)
                 .environmentObject(practice)
                 .environmentObject(updater ?? FirmwareUpdater()), name)
@@ -247,6 +247,7 @@ enum Previews {
         main(.heatmap, "heatmap-mistakes", mode: .mistakes)
         main(.heatmap, "heatmap-mistakes-sym", mode: .mistakes, layer: 4)
         main(.heatmap, "heatmap-nav-today", period: .today, layer: 2)
+        if let work = model.store.macs.first { main(.heatmap, "heatmap-work", source: .mac(work.id)) }
         main(.fingers, "fingers")
         main(.fingers, "fingers-today", period: .today)
         main(.duplicates, "duplicates")
@@ -286,7 +287,7 @@ enum OverlayTest {
             let right = popup && (layer == 1 ? model.layoutLayer == nil && model.stickyLayer == 1 : model.layoutLayer == layer && model.stickyLayer == nil)
             print("\(right ? "ok  " : "FAIL") \(Keycodes.layerName(layer)): \(layer == 1 ? "a popup, then a badge" : "the popup stays while it is held")")
             if !right { failed = true }
-            model.discardAway()
+            model.pretendTotals()
             spin(0.4)
             model.pretendLayer(0)
             spin(0.3)
@@ -294,7 +295,7 @@ enum OverlayTest {
                 model.pretendLayer(layer)
                 spin(layer == 0 ? 0.1 : 0.75)
             }
-            model.discardAway()
+            model.pretendTotals()
             spin(0.3)
         }
         // And the popup and badge swapped directly, faster than a person would.
@@ -303,7 +304,7 @@ enum OverlayTest {
             spin(0.2)
             overlay.showBadge(Badge(text: round % 2 == 0 ? "Num on" : "Nav on · Caps Word"))
             spin(0.2)
-            model.discardAway()
+            model.pretendTotals()
             if round % 3 == 0 { overlay.hide() }
             spin(0.1)
             overlay.showLayout(PickerOverlay(picker: model.clipboard.pretendPicker(tapped: round % 2 == 0 ? [] : [.recent(1)]), base: model.shownKeymap[0], cols: model.shownCols, canSearch: true))

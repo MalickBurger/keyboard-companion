@@ -53,10 +53,11 @@ struct HeatmapView: View {
         let _ = model.totalsVersion
         let content = KeymapContent(model: model)
         let mistakes = mode == .mistakes
-        let totals = mistakes ? model.store.mistakes(period, byLabel: true)
+        let source = model.source(source, watched: mistakes)
+        let totals = mistakes ? model.store.mistakes(period, source: source, byLabel: true)
             : model.store.totals(period, holds: mode == .holds, source: source, byLabel: true)
-        // Mistakes are measured against presses on this Mac since the keyboard began counting them.
-        let pressed = mistakes ? model.store.totals(period, holds: false, since: model.store.mistakesSince ?? "9", byLabel: true)[layer] ?? [] : []
+        // Mistakes are measured against the presses since the keyboard began counting them.
+        let pressed = mistakes ? model.store.totals(period, holds: false, source: source, alongside: .mistakes, byLabel: true)[layer] ?? [] : []
         let counts = totals[layer] ?? []
         let entries = content.keys.map { key -> Entry in
             let at = content.position(key)
@@ -69,7 +70,7 @@ struct HeatmapView: View {
         let level = { (entry: Entry) -> Double in mistakes ? (entry.rate ?? 0) / peak : Double(entry.count) / peak }
         let dark = scheme == .dark
         Page(title: "Heatmap", note: note(content)) {
-            SourcePicker(source: $source, enabled: !mistakes)
+            SourcePicker(source: $source, watched: mistakes)
             PeriodPicker(period: $period)
         } content: {
             LayerPicker(layers: content.layers.map { $0 }, selection: Binding(get: { layer }, set: { layer = $0 ?? 0 })) { layer in
@@ -239,7 +240,7 @@ struct HeatmapView: View {
         switch mode {
         case .presses: "Every press of each key on the chosen layer. The keyboard counts them and hands the totals over once a minute. Only totals per key are kept, never what you typed or in what order."
         case .holds: "How often a home-row or thumb key was held to act as a modifier or to open a layer, rather than tapped."
-        case .mistakes: "A press counts as a mistake when Backspace comes straight after something you typed, within a second and a half. It is counted against that key, which is usually but not always the wrong one. A key shows a share after \(Self.enoughPresses) presses. This Mac only."
+        case .mistakes: "A press counts as a mistake when Backspace comes straight after something you typed, within a second and a half. It is counted against that key, which is usually but not always the wrong one. A key shows a share after \(Self.enoughPresses) presses."
         }
     }
 

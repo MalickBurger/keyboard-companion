@@ -24,7 +24,7 @@ struct MenuView: View {
 
     var body: some View {
         let _ = model.totalsVersion
-        let today = model.store.daily(last: 1).last
+        let today = model.store.daily(last: 1, source: .all).last
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 9) {

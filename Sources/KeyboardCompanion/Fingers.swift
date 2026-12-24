@@ -22,11 +22,11 @@ struct FingersView: View {
 
     var body: some View {
         let _ = model.totalsVersion
+        let source = model.source(source)
         let load = FingerLoad(totals: model.store.totals(period, holds: false, source: source), cols: model.shownCols)
-        let since = model.store.countedSince
-        let twice = SameFinger(counts: model.store.sameFinger(period))
-        // Same-finger presses are only counted on this Mac, from the day the keyboard began to.
-        let counted = FingerLoad(totals: model.store.totals(period, holds: false, since: since ?? "9"), cols: model.shownCols)
+        let twice = SameFinger(counts: model.store.sameFinger(period, source: source))
+        // Same-finger presses are only counted while the app is there, from the day the keyboard began to.
+        let counted = FingerLoad(totals: model.store.totals(period, holds: false, source: source, alongside: .shortcuts), cols: model.shownCols)
         let left = load.total > 0 ? Double(load.left) / Double(load.total) : 0
         Page(title: "Fingers", note: "How the work is shared between your hands, all layers together") {
             SourcePicker(source: $source)
@@ -40,7 +40,7 @@ struct FingersView: View {
                 StatTile(title: "Finger travel", value: load.total == 0 ? "–" : "≈ " + FingerLoad.distance(load.totalTravel),
                          detail: load.total == 0 ? " " : "about \(Int((load.totalTravel / Double(load.total)).rounded())) mm a press")
                 StatTile(title: "Same finger twice", value: twice.total == 0 || counted.total == 0 ? "–" : String(format: "%.1f%%", 100 * twice.rate(presses: counted.total)),
-                         detail: model.countsRoutes == false ? "needs the firmware update" : twice.total == 0 ? "nothing counted yet" : "of presses, on this Mac")
+                         detail: model.countsRoutes == false ? "needs the firmware update" : twice.total == 0 ? "nothing counted yet" : "of presses")
             }
             HStack(alignment: .top, spacing: Theme.gap) {
                 Card(title: measure == .presses ? "Share of presses" : "Travel in metres",
@@ -68,7 +68,7 @@ struct FingersView: View {
             .frame(height: 252)
             HStack(alignment: .top, spacing: Theme.gap) {
                 Card(title: "Same finger twice in a row",
-                     info: "Times a key was pressed within half a second of a different key on the same finger. The finger has to jump, which is slower and more tiring than alternating.") {
+                     info: "Times a key was pressed within half a second of a different key on the same finger. The finger has to jump, which is slower and more tiring than alternating. Counted while the app is open.") {
                     chart(value: { Double(twice.count($0)) }, axis: { Int($0).formatted() }, hasData: twice.total > 0) { finger in
                         let presses = counted.presses[finger, default: 0]
                         return ("\(twice.count(finger).formatted()) times" + (presses > 0 ? " · \(String(format: "%.1f%%", 100 * Double(twice.count(finger)) / Double(presses))) of its presses" : ""),

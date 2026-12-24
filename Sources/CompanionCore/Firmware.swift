@@ -33,7 +33,7 @@ public enum Firmware {
     }
 
     /// The files the firmware is built from, in the order rules.mk reads them for its fingerprint.
-    public static let sources = ["config.h", "rules.mk", "keymap.c", "companion.h", "companion.c", "timing.h"]
+    public static let sources = ["config.h", "rules.mk", "keymap.c", "companion.h", "companion.c", "notebook.h", "notebook.c", "timing.h"]
 
     /// The number a firmware built from this keymap folder reports about itself, so the app can
     /// tell whether the keyboard runs what is in the folder. Nil if a file is missing.

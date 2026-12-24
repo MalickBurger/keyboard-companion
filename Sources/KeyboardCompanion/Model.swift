@@ -2,6 +2,7 @@ import AppKit
 import CompanionCore
 import ServiceManagement
 import SwiftUI
+import SystemConfiguration
 
 struct AppRef: Codable, Hashable, Identifiable {
     let bundleID: String
@@ -79,6 +80,8 @@ final class CompanionModel: ObservableObject {
     @Published private(set) var hasPicker = false
     @Published private(set) var hasSearch = false
     @Published private(set) var hasTalk = false
+    /// Whether the connected keyboard's firmware carries totals between Macs.
+    @Published private(set) var sharesTotals = false
 
     let store: CountsStore
     let clipboard: ClipboardModel
@@ -87,6 +90,7 @@ final class CompanionModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private let link = HIDLink()
     private var session: KeyboardSession!
+    private var notebook: Notebook!
     private let overlay = OverlayController()
     private var timers: [Timer] = []
     private var peekTask: Task<Void, Never>?
@@ -142,6 +146,9 @@ final class CompanionModel: ObservableObject {
             store.add(extras)
             countsRoutes = true
             store.addAway(batch: 1, presses: [counts.map { UInt32($0 / 4) }], holds: [counts.map { _ in 0 }])
+            store.computerName = "MacBook Pro"
+            Sample.addOtherMac(to: store)
+            sharesTotals = true
             keymap = Sample.fullKeymap
             status = .ready("Piantor Pro (sample)")
             return
@@ -150,6 +157,7 @@ final class CompanionModel: ObservableObject {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("PiantorCompanion")
         store = CountsStore(url: folder.appendingPathComponent("totals.json"))
+        if let name = SCDynamicStoreCopyComputerName(nil, nil) { store.computerName = name as String }
         clipboard = ClipboardModel(store: ClipboardStore(folder: folder.appendingPathComponent("Clipboard"), oldPins: folder.appendingPathComponent("pins.json")) {
             try ClipboardKey.fetch()
         })
@@ -175,6 +183,8 @@ final class CompanionModel: ObservableObject {
             return store.addAway(batch: batch, presses: presses, holds: holds)
         }
         session.awayAlreadySaved = { [weak self] batch in self?.store.wasSaved(awayBatch: batch) ?? false }
+        notebook = Notebook(session: session, store: store)
+        notebook.changed = { [weak self] in self?.totalsVersion += 1 }
         session.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1) }
         session.pickerKey = { [weak self] position in
             guard let self else { return }
@@ -211,6 +221,7 @@ final class CompanionModel: ObservableObject {
             MainActor.assumeIsolated {
                 self?.offer()
                 self?.session.heartbeat()
+                self?.notebook.tick()
             }
         })
         timers.append(Timer(timeInterval: 60, repeats: true) { [weak self] _ in
@@ -262,6 +273,7 @@ final class CompanionModel: ObservableObject {
         if hasPicker != session.hasPicker { hasPicker = session.hasPicker }
         if hasSearch != session.hasSearch { hasSearch = session.hasSearch }
         if hasTalk != session.hasTalk { hasTalk = session.hasTalk }
+        if sharesTotals != session.hasNotebook { sharesTotals = session.hasNotebook }
         if isReady, !wasReady {
             // The whole keymap has arrived. It stays when the keyboard goes, and is kept with the totals.
             store.note(keymap: session.keymap, cols: session.cols)
@@ -520,13 +532,18 @@ final class CompanionModel: ObservableObject {
 
     func eraseTotals() {
         store.eraseAll()
+        notebook?.hurry()
         totalsVersion += 1
     }
 
-    func discardAway() {
-        store.discardAway()
-        totalsVersion += 1
+    /// Gives this Mac another name on your other Macs; the computer's own when it is empty.
+    func renameMac(_ name: String) {
+        store.name = name
+        notebook?.hurry()
     }
+
+    /// For the popup test: acts as if new totals arrived.
+    func pretendTotals() { totalsVersion += 1 }
 
     /// The keymap to draw: the keyboard's, or the built-in sample if it has never connected.
     var shownKeymap: [[UInt16]] { keymap.isEmpty ? Sample.fullKeymap : keymap }

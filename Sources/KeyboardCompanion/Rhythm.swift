@@ -6,6 +6,7 @@ import SwiftUI
 struct RhythmView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
+    @Binding var source: CountsStore.Source
     @State private var hoveredHour: String?
     @State private var hoveredDay: String?
 
@@ -13,12 +14,14 @@ struct RhythmView: View {
 
     var body: some View {
         let _ = model.totalsVersion
-        let hourly = model.store.hourly(period)
+        let source = model.source(source, watched: true)
+        let hourly = model.store.hourly(period, source: source)
         let perDay = hourly.presses.map { hourly.days > 0 ? $0 / hourly.days : 0 }
-        let days = model.store.daily(last: 14)
+        let days = model.store.daily(last: 14, source: source)
         let today = days.last
         let typed = days.dropLast().filter { $0.activeMinutes > 0 }.map(\.activeMinutes)
-        Page(title: "Rhythm", note: "When you type on this Mac") {
+        Page(title: "Rhythm", note: "When you type, and for how long") {
+            SourcePicker(source: $source, watched: true)
             PeriodPicker(period: $period)
         } content: {
             HStack(spacing: Theme.gap) {
@@ -52,7 +55,7 @@ struct RhythmView: View {
             }
             .frame(height: 250)
             Card(title: "Typing time by day, last 14 days",
-                 info: "A minute counts as typing when it has \(CountsStore.activeMinutePresses) or more presses. Only typing on this Mac, while the app was connected to the keyboard, is timed.") {
+                 info: "A minute counts as typing when it has \(CountsStore.activeMinutePresses) or more presses. Only typing while the app was open is timed.") {
                 Chart {
                     ForEach(days, id: \.day) { day in
                         BarMark(x: .value("Day", day.day), y: .value("Hours", Double(day.activeMinutes) / 60), width: .fixed(24))

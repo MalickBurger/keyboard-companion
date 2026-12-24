@@ -69,6 +69,10 @@ public final class KeyboardSession {
     public private(set) var hasSearch = false
     /// Whether the firmware tells the app about the talk key.
     public private(set) var hasTalk = false
+    /// Whether the keyboard keeps pages of totals that the app gives it (see Notebook).
+    public private(set) var hasNotebook = false
+    /// Counts the connections, so that a replugged keyboard isn't taken for the one before.
+    public private(set) var connection = 0
     /// Whether the app keeps a clipboard history; the keyboard is told with every hello.
     public var offersPicker = false
     /// Whether the app listens itself while the talk key is held; told the same way.
@@ -90,6 +94,8 @@ public final class KeyboardSession {
     public var searchAsked: () -> Void = {}
     /// The talk key is held, or let go of.
     public var talkChanged: (_ on: Bool) -> Void = { _ in }
+    /// An answer about the notebook.
+    public var notebookAnswered: (Wire.Message) -> Void = { _ in }
     /// Whether the keyboard pressed Cmd + V when asked to.
     public var pasted: (_ ok: Bool) -> Void = { _ in }
 
@@ -122,10 +128,13 @@ public final class KeyboardSession {
     private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger].map(\.rawValue))
     private static let extras = Set([Wire.Command.routes, .sameFinger].map(\.rawValue))
     /// Requests that change nothing on the keyboard if repeated, so a lost one is sent again.
-    private static let retried = Set([Wire.Command.keymap, .awaySummary, .awayCounts, .awayClear].map(\.rawValue))
+    private static let retried = Set([Wire.Command.keymap, .awaySummary, .awayCounts, .awayClear,
+                                      .notebookList, .notebookRead, .notebookFill, .notebookSave, .notebookForget].map(\.rawValue))
     /// How many bytes after the command a reply repeats from its request, to tell which it answers.
     private static let echoed: [UInt8: Int] = [Wire.Command.keymap.rawValue: 2, Wire.Command.counts.rawValue: 3, Wire.Command.awayCounts.rawValue: 3,
-                                               Wire.Command.timing.rawValue: 1, Wire.Command.routes.rawValue: 1, Wire.Command.sameFinger.rawValue: 1]
+                                               Wire.Command.timing.rawValue: 1, Wire.Command.routes.rawValue: 1, Wire.Command.sameFinger.rawValue: 1,
+                                               Wire.Command.notebookList.rawValue: 2, Wire.Command.notebookRead.rawValue: 3, Wire.Command.notebookFill.rawValue: 2,
+                                               Wire.Command.notebookSave.rawValue: 1, Wire.Command.notebookForget.rawValue: 1]
 
     private static func answers(_ report: [UInt8], _ request: [UInt8]) -> Bool {
         report[1] == Wire.Command.unknown.rawValue || report[1..<(2 + echoed[request[1], default: 0])] == request[1..<(2 + echoed[request[1], default: 0])]
@@ -133,6 +142,7 @@ public final class KeyboardSession {
 
     public func connected() {
         reset()
+        connection += 1
         state = .connecting
         enqueue(Wire.hello(picker: offersPicker, talk: takesTalk))
         changed()
@@ -161,6 +171,7 @@ public final class KeyboardSession {
         hasPicker = false
         hasSearch = false
         hasTalk = false
+        hasNotebook = false
         keymapWanted = []
         awayWanted = []
         countRepliesLeft = 0
@@ -243,6 +254,9 @@ public final class KeyboardSession {
         if state == .ready { _ = send(Wire.paste(forget: what)) }
     }
 
+    /// Sends a request about the notebook; `notebookAnswered` gets the answer.
+    func askNotebook(_ request: [UInt8]) { enqueue(request) }
+
     private func enqueue(_ request: [UInt8], now: Date = Date()) {
         queue.append(request)
         pump(now: now)
@@ -298,7 +312,7 @@ public final class KeyboardSession {
         let answered = inFlight.flatMap { Self.answers(report, $0) ? $0 : nil }
         if answered != nil { inFlight = nil }
         switch message {
-        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk):
+        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk, notebook):
             guard version == Wire.protocolVersion else {
                 state = .outdated(version)
                 changed()
@@ -312,6 +326,7 @@ public final class KeyboardSession {
             hasPicker = picker
             hasSearch = search
             hasTalk = talk
+            hasNotebook = notebook
             if state != .ready && keymapWanted.isEmpty {
                 layerCount = layers
                 self.rows = rows
@@ -407,6 +422,8 @@ public final class KeyboardSession {
                 collection.sameFinger[chunk * Wire.perChunk + i] = count
             }
             if answered != nil { countReplied() }
+        case .notebookList, .notebookRead, .notebookFilled, .notebookSave, .notebookForgotten:
+            if answered != nil { notebookAnswered(message) }
         case .unknown:
             // Firmware from before these counts existed: stop asking, and don't wait for them.
             if let answered, Self.extras.contains(answered[1]) {
