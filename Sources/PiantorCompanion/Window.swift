@@ -1,0 +1,210 @@
+import CompanionCore
+import SwiftUI
+
+/// The parts of the app's one window.
+enum AppSection: String, CaseIterable, Identifiable {
+    case keymap = "Keymap", practice = "Practice", clipboard = "Clipboard"
+    case heatmap = "Heatmap", fingers = "Fingers", timing = "Timing", rhythm = "Rhythm", duplicates = "Duplicates"
+    case update = "Firmware", settings = "Settings"
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .keymap: "keyboard"
+        case .practice: "target"
+        case .clipboard: "doc.on.clipboard"
+        case .heatmap: "flame"
+        case .fingers: "hand.raised"
+        case .timing: "timer"
+        case .rhythm: "chart.bar"
+        case .duplicates: "arrow.triangle.branch"
+        case .update: "cpu"
+        case .settings: "gearshape"
+        }
+    }
+
+    /// Whether it shows totals from the keyboard, which are worth fetching when it opens.
+    var showsTotals: Bool { [.heatmap, .fingers, .timing, .rhythm, .duplicates].contains(self) }
+
+    static let groups: [(title: String?, sections: [AppSection])] = [
+        (nil, [.keymap, .practice, .clipboard]),
+        ("Your typing", [.heatmap, .fingers, .timing, .rhythm, .duplicates]),
+        ("Setup", [.update, .settings]),
+    ]
+}
+
+/// The app's window: the sections at the left, with the keyboard's state under them, and the
+/// chosen section beside. The window keeps its size when the section changes.
+struct MainView: View {
+    @EnvironmentObject private var model: CompanionModel
+    /// One period and one source for all the stats pages, so they stay put as you move between them.
+    @State var period = CountsStore.Period.week
+    @State var source = CountsStore.Source.both
+    /// Where the pages start, for the preview pictures.
+    var mode = HeatmapMode.presses
+    var layer = 0
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Sidebar().frame(width: Theme.sidebarWidth)
+            Rectangle().fill(Color.primary.opacity(0.09)).frame(width: 1)
+            section.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: Theme.sidebarWidth + Theme.contentWidth + 49, minHeight: 620)
+        .background(Theme.page)
+        .ignoresSafeArea()
+        .onAppear { refresh() }
+        .onChange(of: model.section) { refresh() }
+    }
+
+    /// Fetches the latest totals, so a stats page never opens on ones from a minute ago.
+    private func refresh() {
+        if model.section.showsTotals { model.collectNow() }
+    }
+
+    @ViewBuilder private var section: some View {
+        switch model.section {
+        case .keymap: KeymapView()
+        case .practice: PracticeView()
+        case .clipboard: ClipboardView(clipboard: model.clipboard)
+        case .heatmap: HeatmapView(period: $period, source: $source, mode: mode, layer: layer)
+        case .fingers: FingersView(period: $period, source: $source)
+        case .timing: TimingView(period: $period)
+        case .rhythm: RhythmView(period: $period)
+        case .duplicates: DuplicatesView(period: $period)
+        case .update: UpdateView()
+        case .settings: SettingsView()
+        }
+    }
+}
+
+struct Sidebar: View {
+    @EnvironmentObject private var model: CompanionModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 48)  // the window's close, minimise and zoom buttons
+            ForEach(AppSection.groups, id: \.sections) { group in
+                if let title = group.title {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 18)
+                        .padding(.bottom, 5)
+                }
+                ForEach(group.sections) { SidebarRow(section: $0, chosen: $0 == model.section, marked: $0 == .update && model.needsFirmware) }
+            }
+            Spacer(minLength: 12)
+            status
+        }
+        .frame(maxHeight: .infinity)
+        .background(Theme.sidebar)
+    }
+
+    /// The keyboard's state, in the same three lines whatever it is.
+    private var status: some View {
+        HStack(alignment: .top, spacing: 9) {
+            Circle().fill(model.statusColor).frame(width: 8, height: 8).padding(.top, 5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.statusTitle).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(model.statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1) }
+    }
+}
+
+private struct SidebarRow: View {
+    @EnvironmentObject private var model: CompanionModel
+    let section: AppSection
+    let chosen: Bool
+    /// A dot at the end: something here is waiting for you.
+    let marked: Bool
+    @State private var hovered = false
+
+    var body: some View {
+        Button { model.section = section } label: {
+            HStack(spacing: 9) {
+                Image(systemName: section.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(chosen ? Color.primary : Color.secondary)
+                    .frame(width: 20)
+                Text(section.rawValue).font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+                Circle().fill(Theme.warning).frame(width: 7, height: 7).opacity(marked ? 1 : 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(chosen ? 0.13 : hovered ? 0.06 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 1)
+        .onHover { hovered = $0 }
+        .help(marked ? "The keymap folder has changes that aren't on the keyboard yet" : "")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+/// The filters the stats pages share, always in the same place at the right of the header.
+struct PeriodPicker: View {
+    @Binding var period: CountsStore.Period
+    var body: some View { Segmented(selection: $period).frame(width: 258) }
+}
+
+struct SourcePicker: View {
+    @Binding var source: CountsStore.Source
+    var enabled = true
+
+    var body: some View {
+        Segmented(selection: $source)
+            .frame(width: 204)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.4)
+            .help(enabled ? "Away: counted on the keyboard while this app wasn't connected, such as on another computer"
+                  : "Counted on this Mac only")
+    }
+}
+
+/// The keyboard's state in words, for the sidebar and the menu.
+extension CompanionModel {
+    var statusColor: Color {
+        switch status {
+        case .ready: Theme.good
+        case .waiting, .outdated: Theme.warning
+        case .searching: .secondary
+        }
+    }
+
+    var statusTitle: String {
+        switch status {
+        case let .ready(name): name
+        case let .waiting(name): "Found \(name)"
+        case .searching: "No keyboard found"
+        case .outdated: "Firmware out of date"
+        }
+    }
+
+    var statusLine: String {
+        switch status {
+        case .ready:
+            (["\(Keycodes.layerName(topLayer)) layer"] + (capsWord ? ["Caps Word"] : []) + (recording ? ["Recording"] : [])).joined(separator: " · ")
+        case .waiting: "Waiting for it to answer. If this stays, update its firmware."
+        case .searching: "Plug in the Piantor Pro."
+        case .outdated: "Typing works. The popup and totals wait for the update."
+        }
+    }
+
+    /// Something for the keyboard is ready in the keymap folder, or its firmware is too old.
+    var needsFirmware: Bool {
+        if case .outdated = status { return true }
+        return firmwareMatch == .different
+    }
+}

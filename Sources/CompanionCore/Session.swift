@@ -1,0 +1,427 @@
+import Foundation
+
+/// Everything one collection brings back. Counts are [layer][position]; timing is by position.
+public struct CollectedTotals: Equatable, Sendable {
+    public var presses: [[UInt16]]
+    public var holds: [[UInt16]]
+    /// Held as a modifier or layer, and the very next key was Backspace: a likely misfire.
+    public var heldThenBackspace: [[UInt16]]
+    /// Held past the tapping term with no other key, so its letter was lost.
+    public var heldAlone: [[UInt16]]
+    /// Pressed, and the very next key was Backspace: a likely mistake.
+    public var thenBackspace: [[UInt16]]
+    /// Whether the keyboard reported that count at all (older firmware doesn't).
+    public var countsMistakes = false
+    /// Tap durations per position, in Wire.timingBands bands of Wire.bandMs.
+    public var tapBands: [Int: [UInt16]] = [:]
+    /// The tapping term each dual-role position currently uses, in ms.
+    public var terms: [Int: Int] = [:]
+    /// Every modifier shortcut and combo the keyboard has, with its uses since last asked.
+    public var routes: [RouteUse] = []
+    /// Same-finger presses in a row, finger * 3 + jump; empty if the keyboard doesn't count them.
+    public var sameFinger: [UInt16] = []
+
+    public init(layers: Int, positions: Int) {
+        let empty = Array(repeating: Array(repeating: UInt16(0), count: positions), count: layers)
+        presses = empty
+        holds = empty
+        heldThenBackspace = empty
+        heldAlone = empty
+        thenBackspace = empty
+    }
+}
+
+/// The conversation with one connected keyboard: say hello, fetch the keymap, follow layer
+/// changes, collect press totals. Requests go one at a time; the transport is injected so the
+/// logic can be tested without a keyboard.
+public final class KeyboardSession {
+    public enum State: Equatable {
+        case disconnected
+        /// Connected, but no answer yet (or old firmware without the companion link).
+        case connecting
+        case ready
+        /// The firmware speaks a different protocol version.
+        case outdated(Int)
+    }
+
+    public private(set) var state = State.disconnected
+    public private(set) var layerCount = 0
+    public private(set) var rows = 0
+    public private(set) var cols = 0
+    /// keymap[layer][row * cols + col]
+    public private(set) var keymap: [[UInt16]] = []
+    public private(set) var topLayer = 0
+    public private(set) var layerState: UInt32 = 0
+    public private(set) var capsWord = false
+    /// The keyboard is recording keys for its Replay key.
+    public private(set) var recording = false
+    /// Whether the keyboard counts shortcut routes and same-finger presses: nil until asked,
+    /// false for firmware from before it did.
+    public private(set) var countsRoutes: Bool?
+    /// Whether the keyboard counts presses followed by Backspace: nil until asked.
+    public private(set) var countsMistakes: Bool?
+    /// Which version of the keymap folder the firmware was built from (see Firmware.fingerprint);
+    /// 0 for firmware that doesn't say.
+    public private(set) var build: UInt32 = 0
+    /// Whether the firmware has the clipboard picker (V kept down with Cmd).
+    public private(set) var hasPicker = false
+    /// Whether the firmware opens the search (Num while V is held).
+    public private(set) var hasSearch = false
+    /// Whether the firmware tells the app about the talk key.
+    public private(set) var hasTalk = false
+    /// Whether the app keeps a clipboard history; the keyboard is told with every hello.
+    public var offersPicker = false
+    /// Whether the app listens itself while the talk key is held; told the same way.
+    public var takesTalk = false
+
+    public var send: ([UInt8]) -> Bool
+    public var changed: () -> Void = {}
+    /// Everything counted since the last collection.
+    public var collected: (CollectedTotals) -> Void = { _ in }
+    /// Totals the keyboard counted while the app wasn't listening. Save them before returning:
+    /// on true the keyboard is told to clear them; on false it keeps them for the next time.
+    public var awayCollected: (_ batch: UInt32, _ presses: [[UInt32]], _ holds: [[UInt32]]) -> Bool = { _, _, _ in false }
+    /// Whether this batch of away totals was already saved (its clear didn't reach the keyboard).
+    public var awayAlreadySaved: (_ batch: UInt32) -> Bool = { _ in false }
+
+    /// V is held for the clipboard picker, or let go of; and a key was tapped meanwhile.
+    public var pickerChanged: (_ open: Bool, _ plain: Bool) -> Void = { _, _ in }
+    public var pickerKey: (_ position: Int) -> Void = { _ in }
+    public var searchAsked: () -> Void = {}
+    /// The talk key is held, or let go of.
+    public var talkChanged: (_ on: Bool) -> Void = { _ in }
+    /// Whether the keyboard pressed Cmd + V when asked to.
+    public var pasted: (_ ok: Bool) -> Void = { _ in }
+
+    private var queue: [[UInt8]] = []
+    private var inFlight: [UInt8]?
+    private var sentAt = Date.distantPast
+    /// Keymap chunks and away totals still to come, as requests, so one that arrives twice (late,
+    /// after it was asked for again) isn't taken for another.
+    private var keymapWanted: Set<[UInt8]> = []
+    private var awayWanted: Set<[UInt8]> = []
+    private var countRepliesLeft = 0
+    private var collection = CollectedTotals(layers: 0, positions: 0)
+    private var awayBatch: UInt32 = 0
+    private var awayPresses: [[UInt32]] = []
+    private var awayHolds: [[UInt32]] = []
+
+    public init(send: @escaping ([UInt8]) -> Bool) {
+        self.send = send
+    }
+
+    public var positions: Int { rows * cols }
+    public var chunks: Int { positions == 0 ? 0 : (positions + Wire.perChunk - 1) / Wire.perChunk }
+    public var isCollecting: Bool { countRepliesLeft > 0 }
+    /// Positions that are a dual-role (tap/hold) key on some layer.
+    public var dualRolePositions: [Int] {
+        (0..<positions).filter { at in keymap.contains { at < $0.count && Keycodes.isDualRole($0[at]) } }
+    }
+    var awayChunks: Int { positions == 0 ? 0 : (positions + Wire.awayPerChunk - 1) / Wire.awayPerChunk }
+    /// Requests that are part of a collection: each must be answered, or given up on, before it is done.
+    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger].map(\.rawValue))
+    private static let extras = Set([Wire.Command.routes, .sameFinger].map(\.rawValue))
+    /// Requests that change nothing on the keyboard if repeated, so a lost one is sent again.
+    private static let retried = Set([Wire.Command.keymap, .awaySummary, .awayCounts, .awayClear].map(\.rawValue))
+    /// How many bytes after the command a reply repeats from its request, to tell which it answers.
+    private static let echoed: [UInt8: Int] = [Wire.Command.keymap.rawValue: 2, Wire.Command.counts.rawValue: 3, Wire.Command.awayCounts.rawValue: 3,
+                                               Wire.Command.timing.rawValue: 1, Wire.Command.routes.rawValue: 1, Wire.Command.sameFinger.rawValue: 1]
+
+    private static func answers(_ report: [UInt8], _ request: [UInt8]) -> Bool {
+        report[1] == Wire.Command.unknown.rawValue || report[1..<(2 + echoed[request[1], default: 0])] == request[1..<(2 + echoed[request[1], default: 0])]
+    }
+
+    public func connected() {
+        reset()
+        state = .connecting
+        enqueue(Wire.hello(picker: offersPicker, talk: takesTalk))
+        changed()
+    }
+
+    public func disconnected() {
+        reset()
+        state = .disconnected
+        changed()
+    }
+
+    private func reset() {
+        queue = []
+        inFlight = nil
+        layerCount = 0
+        rows = 0
+        cols = 0
+        keymap = []
+        topLayer = 0
+        layerState = 0
+        countsRoutes = nil
+        countsMistakes = nil
+        capsWord = false
+        recording = false
+        build = 0
+        hasPicker = false
+        hasSearch = false
+        hasTalk = false
+        keymapWanted = []
+        awayWanted = []
+        countRepliesLeft = 0
+        awayPresses = []
+        awayHolds = []
+    }
+
+    /// Call every few seconds: keeps the keyboard sending events and retries lost requests.
+    public func heartbeat(now: Date = Date()) {
+        guard state != .disconnected else { return }
+        if let request = inFlight, now.timeIntervalSince(sentAt) > 1.5 {
+            inFlight = nil
+            if Self.counted.contains(request[1]) { countReplied() }
+            if Self.retried.contains(request[1]) { queue.insert(request, at: 0) }  // safe to ask again
+        }
+        if !queue.contains(where: { $0[1] == Wire.Command.hello.rawValue }) { enqueue(Wire.hello(picker: offersPicker, talk: takesTalk), now: now) }
+        pump(now: now)
+    }
+
+    /// Asks for the press totals; `collected` is called once all replies are in.
+    public func collectCounts() {
+        guard state == .ready, !isCollecting else { return }
+        let layers = min(layerCount, Wire.countedLayers)
+        collection = CollectedTotals(layers: layers, positions: positions)
+        var requests: [[UInt8]] = []
+        for layer in 0..<layers {
+            // Misfires only happen on layers that have tap/hold keys.
+            let hasDualRole = layer < keymap.count && keymap[layer].contains(where: Keycodes.isDualRole)
+            for chunk in 0..<chunks {
+                for kind in (hasDualRole ? 0...3 : 0...1) { requests.append(Wire.counts(layer: layer, chunk: chunk, kind: kind)) }
+                if countsMistakes != false { requests.append(Wire.counts(layer: layer, chunk: chunk, kind: 4)) }
+            }
+        }
+        requests += dualRolePositions.map { Wire.timing(position: $0) }
+        if countsRoutes != false {
+            // The first chunk of routes says how many there are; the rest are asked for as it arrives.
+            requests.append(Wire.routes(chunk: 0))
+            requests += (0..<Wire.fingerChunks).map { Wire.sameFinger(chunk: $0) }
+        }
+        countRepliesLeft = requests.count
+        for request in requests { enqueue(request) }
+        checkAway()
+    }
+
+    /// Asks whether the keyboard holds away totals; they are fetched, handed to `awayCollected`
+    /// and then cleared on the keyboard.
+    public func checkAway() {
+        guard state == .ready, awayWanted.isEmpty,
+              inFlight?[1] != Wire.Command.awaySummary.rawValue,
+              !queue.contains(where: { $0[1] == Wire.Command.awaySummary.rawValue }) else { return }
+        enqueue(Wire.awaySummary())
+    }
+
+    private func becameReady() {
+        state = .ready
+        changed()
+        checkAway()
+    }
+
+    /// Restarts the keyboard into its flashing drive (it disconnects straight after).
+    @discardableResult
+    public func restartIntoFlashing() -> Bool {
+        guard state == .ready else { return false }
+        enqueue(Wire.boot())
+        return true
+    }
+
+    public func setLayer(_ layer: Int, on: Bool) {
+        guard state == .ready else { return }
+        enqueue(Wire.setLayer(layer, on: on))
+    }
+
+    /// Has the keyboard press Cmd + V. It goes ahead of anything waiting: you are looking at it.
+    public func paste() {
+        guard state == .ready, send(Wire.paste()) else { return pasted(false) }
+    }
+
+    /// The search was closed without a choice, or nothing was said.
+    public func forgetPaste(_ what: Wire.Unpasted) {
+        if state == .ready { _ = send(Wire.paste(forget: what)) }
+    }
+
+    private func enqueue(_ request: [UInt8], now: Date = Date()) {
+        queue.append(request)
+        pump(now: now)
+    }
+
+    private func pump(now: Date = Date()) {
+        guard inFlight == nil, !queue.isEmpty else { return }
+        let request = queue.removeFirst()
+        if send(request) {
+            inFlight = request
+            sentAt = now
+        } else if Self.counted.contains(request[1]) {
+            countReplied()
+        }
+    }
+
+    public func receive(_ report: [UInt8]) {
+        guard let message = Wire.parse(report) else { return }
+        // Events can arrive at any time; replies answer the request in flight.
+        switch message {
+        case let .layers(top, layers):
+            topLayer = top
+            layerState = layers
+            changed()
+            return
+        case let .caps(on):
+            capsWord = on
+            changed()
+            return
+        case let .recording(on):
+            recording = on
+            changed()
+            return
+        case let .picker(open, plain):
+            pickerChanged(open, plain)
+            return
+        case let .pickerKey(position):
+            pickerKey(position)
+            return
+        case .search:
+            searchAsked()
+            return
+        case let .talk(on):
+            talkChanged(on)
+            return
+        case let .pasted(ok):
+            // Sent outside the queue, so it answers nothing in it.
+            pasted(ok)
+            return
+        default:
+            break
+        }
+        let answered = inFlight.flatMap { Self.answers(report, $0) ? $0 : nil }
+        if answered != nil { inFlight = nil }
+        switch message {
+        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk):
+            guard version == Wire.protocolVersion else {
+                state = .outdated(version)
+                changed()
+                break
+            }
+            topLayer = top
+            layerState = layers2
+            capsWord = caps
+            self.recording = recording
+            self.build = build
+            hasPicker = picker
+            hasSearch = search
+            hasTalk = talk
+            if state != .ready && keymapWanted.isEmpty {
+                layerCount = layers
+                self.rows = rows
+                self.cols = cols
+                keymap = Array(repeating: Array(repeating: 0, count: rows * cols), count: layers)
+                for layer in 0..<layers {
+                    for chunk in 0..<chunks {
+                        let request = Wire.keymap(layer: layer, chunk: chunk)
+                        queue.append(request)
+                        keymapWanted.insert(request)
+                    }
+                }
+                if keymapWanted.isEmpty { becameReady() }
+            }
+            changed()
+        case let .keymap(layer, chunk, keycodes):
+            guard layer < keymap.count else { break }
+            for (i, keycode) in keycodes.enumerated() {
+                let at = chunk * Wire.perChunk + i
+                if at < positions { keymap[layer][at] = keycode }
+            }
+            keymapWanted.remove(Wire.keymap(layer: layer, chunk: chunk))
+            if keymapWanted.isEmpty, state == .connecting { becameReady() }
+        case let .counts(layer, chunk, kind, counts):
+            if kind == 4 {
+                // Firmware from before mistakes were counted answers with nothing.
+                countsMistakes = !counts.isEmpty
+                if !counts.isEmpty { collection.countsMistakes = true }
+            }
+            if layer < collection.presses.count {
+                for (i, count) in counts.enumerated() {
+                    let at = chunk * Wire.perChunk + i
+                    guard at < positions else { continue }
+                    switch kind {
+                    case 0: collection.presses[layer][at] = count
+                    case 1: collection.holds[layer][at] = count
+                    case 2: collection.heldThenBackspace[layer][at] = count
+                    case 3: collection.heldAlone[layer][at] = count
+                    case 4: collection.thenBackspace[layer][at] = count
+                    default: break
+                    }
+                }
+            }
+            if answered != nil { countReplied() }
+        case let .timing(position, term, bands):
+            if position < positions {
+                collection.tapBands[position] = bands
+                collection.terms[position] = term
+            }
+            if answered != nil { countReplied() }
+        case let .awaySummary(batch, presses, holds, mask, layers):
+            guard presses > 0 || holds > 0, awayWanted.isEmpty else { break }
+            if awayAlreadySaved(batch) {
+                queue.append(Wire.awayClear(batch: batch))
+                break
+            }
+            awayBatch = batch
+            awayPresses = Array(repeating: Array(repeating: 0, count: positions), count: layers)
+            awayHolds = awayPresses
+            for layer in 0..<min(layers, 8) where mask & (1 << layer) != 0 {
+                for chunk in 0..<awayChunks {
+                    for kind in 0...1 {
+                        let request = Wire.awayCounts(layer: layer, chunk: chunk, kind: kind)
+                        queue.append(request)
+                        awayWanted.insert(request)
+                    }
+                }
+            }
+        case let .awayCounts(layer, chunk, kind, counts):
+            guard awayWanted.remove(Wire.awayCounts(layer: layer, chunk: chunk, kind: kind)) != nil else { break }
+            if layer < awayPresses.count {
+                for (i, count) in counts.enumerated() {
+                    let at = chunk * Wire.awayPerChunk + i
+                    guard at < positions else { continue }
+                    if kind == 1 { awayHolds[layer][at] = count } else { awayPresses[layer][at] = count }
+                }
+            }
+            if awayWanted.isEmpty, awayCollected(awayBatch, awayPresses, awayHolds) {
+                queue.append(Wire.awayClear(batch: awayBatch))
+            }
+        case let .routes(chunk, total, entries):
+            guard answered != nil else { break }
+            countsRoutes = true
+            collection.routes += entries
+            if (chunk + 1) * Wire.routesPerChunk < total, isCollecting {
+                countRepliesLeft += 1
+                queue.append(Wire.routes(chunk: chunk + 1))
+            }
+            countReplied()
+        case let .sameFinger(chunk, counts):
+            if collection.sameFinger.isEmpty { collection.sameFinger = Array(repeating: 0, count: Wire.fingerCounts) }
+            for (i, count) in counts.enumerated() where chunk * Wire.perChunk + i < Wire.fingerCounts {
+                collection.sameFinger[chunk * Wire.perChunk + i] = count
+            }
+            if answered != nil { countReplied() }
+        case .unknown:
+            // Firmware from before these counts existed: stop asking, and don't wait for them.
+            if let answered, Self.extras.contains(answered[1]) {
+                countsRoutes = false
+                countReplied()
+            }
+        case .awayCleared, .boot, .setLayer, .layers, .caps, .recording, .picker, .pickerKey, .search, .talk, .pasted:
+            break
+        }
+        pump()
+    }
+
+    private func countReplied() {
+        guard countRepliesLeft > 0 else { return }
+        countRepliesLeft -= 1
+        if countRepliesLeft == 0 { collected(collection) }
+    }
+}

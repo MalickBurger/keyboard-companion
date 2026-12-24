@@ -1,0 +1,5 @@
+.build/
+# Made on each Mac: the program and its signature.
+Piantor Companion.app/Contents/MacOS/
+Piantor Companion.app/Contents/_CodeSignature/
+.DS_Store
