@@ -114,6 +114,10 @@ struct KeyboardCompanionApp: App {
             ClipboardTest.run()
             exit(0)
         }
+        if let flag = arguments.firstIndex(of: "--picture-test"), flag + 2 < arguments.count {
+            PictureTest.run(host: arguments[flag + 1], file: URL(fileURLWithPath: arguments[flag + 2]))
+            exit(0)
+        }
         if arguments.contains("--dictation-test") {
             DictationTest.run()
             exit(0)
@@ -210,6 +214,7 @@ enum Previews {
         model.dictation.pretend(.idle)
         floating(Badge(text: "Num on · Caps Word", color: Theme.layer(1)), "badge")
         floating(Badge(text: "Recording · Nav on", color: .red), "badge-recording")
+        floating(Badge(text: "The picture didn't reach studio-mini: its host key isn't known on this Mac", color: Theme.warning), "badge-note")
         window(MenuView(), "menu")
         SheetExport.writePDF(KeymapContent(model: model), to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("piantor-sheet-preview.pdf"))
         let practice = PracticeModel(demo: true)

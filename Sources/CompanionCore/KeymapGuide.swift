@@ -150,6 +150,12 @@ public enum KeymapGuide {
         return "\(Keycodes.basic(UInt8(base[Layout.position(command, cols: cols)] & 0xFF)).main) and V"
     }
 
+    /// What to press for a screenshot: Enter and G; nil for a keymap without Cmd on a thumb.
+    public static func screenshotKeys(base: [UInt16], keys: [PhysicalKey], cols: Int) -> String? {
+        guard base.contains(0x0A), let command = commandThumb(base: base, keys: keys, cols: cols) else { return nil }
+        return "\(Keycodes.basic(UInt8(base[Layout.position(command, cols: cols)] & 0xFF)).main) and G"
+    }
+
     /// The steps for the long-press letters, record and replay, and dictation, for whichever of
     /// them this keymap has. Places are read from the keymap, so the words follow the keys.
     public static func howTos(keymap: [[UInt16]], keys: [PhysicalKey], cols: Int) -> [HowTo] {
@@ -182,6 +188,11 @@ public enum KeymapGuide {
             tips.append(HowTo(title: "Paste an earlier copy", steps: "Hold \(name), press V and keep it down: your last copies appear on the right-hand keys. Let go of \(name) and tap one to paste it. If you know the key, you needn't wait for them to appear. Letting go of V without a tap pastes the newest. With them showing, tap Space for plain text, or Num to search everything you copied. The Clipboard page switches it on."))
         } else if let paste = long.first(where: { $0.action == "paste" }) {
             tips.append(HowTo(title: "Paste an earlier copy", steps: "Hold \(paste.letter) and your last copies appear on the right-hand keys: tap one to paste it. Letting go without a tap pastes the newest. Tap Space first for plain text, or Num to search everything you copied. The Clipboard page switches it on."))
+        }
+
+        if let command = commandThumb(base: base, keys: keys, cols: cols), base.contains(0x0A) {
+            let name = Keycodes.basic(UInt8(base[at(command)] & 0xFF)).main
+            tips.append(HowTo(title: "Screenshot", steps: "Hold \(name) and tap G, then drag over what you want to show. For a whole window press Space and click it; Esc calls it off. It is on the clipboard, so \(name) and V pastes it. In a terminal that pastes the path of a file with the picture, also when the terminal is connected to another machine."))
         }
 
         let find = { (wanted: UInt16) -> (layer: Int, key: PhysicalKey)? in

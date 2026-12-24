@@ -27,7 +27,7 @@ public enum Wire {
     }
 
     public enum Message: Equatable {
-        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false, notebook: Bool = false)
+        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false, notebook: Bool = false, pictures: Bool = false)
         case keymap(layer: Int, chunk: Int, keycodes: [UInt16])
         case counts(layer: Int, chunk: Int, kind: Int, counts: [UInt16])
         case setLayer(layer: Int, on: Bool)
@@ -47,8 +47,8 @@ public enum Wire {
         /// Same-finger presses in a row since last asked, finger * 3 + jump.
         case sameFinger(chunk: Int, counts: [UInt16])
         /// V is being held for the clipboard picker, or no longer. `plain`: let go after Space, so
-        /// the newest copy is to be pasted as plain text.
-        case picker(open: Bool, plain: Bool)
+        /// the newest copy is to be pasted as plain text. `yours`: let go, and the paste is this app's.
+        case picker(open: Bool, plain: Bool, yours: Bool = false)
         case pickerKey(position: Int)
         /// Num was tapped while V was held.
         case search
@@ -73,11 +73,13 @@ public enum Wire {
     }
 
     /// `picker`: this app has a clipboard history for the keyboard's picker, which it can search.
-    /// `talk`: it does the listening while the talk key is held.
-    public static func hello(picker: Bool = false, talk: Bool = false) -> [UInt8] { report([Command.hello.rawValue, (picker ? 3 : 0) | (talk ? 4 : 0)]) }
+    /// `talk`: it does the listening while the talk key is held. `pastes`: it does the next paste, too.
+    public static func hello(picker: Bool = false, talk: Bool = false, pastes: Bool = false) -> [UInt8] {
+        report([Command.hello.rawValue, (picker ? 3 : 0) | (talk ? 4 : 0) | (pastes ? 8 : 0)])
+    }
     /// What won't end in a paste after all: a search closed without a choice, or nothing said.
     public enum Unpasted: UInt8 { case search = 1, talk = 2 }
-    /// Presses Cmd + V on the keyboard, in answer to a key tapped in the picker or something said.
+    /// Presses Cmd + V on the keyboard, in answer to a key tapped in the picker, a paste left to this app or something said.
     public static func paste(forget: Unpasted? = nil) -> [UInt8] { report([Command.paste.rawValue, forget?.rawValue ?? 0]) }
     public static func keymap(layer: Int, chunk: Int) -> [UInt8] {
         report([Command.keymap.rawValue, UInt8(layer), UInt8(chunk)])
@@ -127,7 +129,7 @@ public enum Wire {
         switch command {
         case .hello:
             return .hello(version: Int(r[2]), layers: Int(r[3]), rows: Int(r[4]), cols: Int(r[5]),
-                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0, notebook: r[17] & 8 != 0)
+                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0, notebook: r[17] & 8 != 0, pictures: r[17] & 16 != 0)
         case .keymap:
             let n = min(Int(r[4]), perChunk)
             return .keymap(layer: Int(r[2]), chunk: Int(r[3]), keycodes: (0..<n).map { u16(r, 5 + 2 * $0) })
@@ -164,7 +166,7 @@ public enum Wire {
         case .recordingEvent:
             return .recording(r[2] != 0)
         case .pickerEvent:
-            return .picker(open: r[2] != 0, plain: r[3] != 0)
+            return .picker(open: r[2] != 0, plain: r[3] != 0, yours: r[4] != 0)
         case .pickerKeyEvent:
             return .pickerKey(position: Int(r[2]))
         case .searchEvent:

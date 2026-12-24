@@ -80,6 +80,8 @@ final class CompanionModel: ObservableObject {
     @Published private(set) var hasPicker = false
     @Published private(set) var hasSearch = false
     @Published private(set) var hasTalk = false
+    /// Whether it has Enter + G, and leaves a picture's paste in a terminal to this app.
+    @Published private(set) var hasPictures = false
     /// Whether the connected keyboard's firmware carries totals between Macs.
     @Published private(set) var sharesTotals = false
 
@@ -100,6 +102,7 @@ final class CompanionModel: ObservableObject {
     private var lastTyping: Date?
     private var remindedThisStretch = false
     private var noteTask: Task<Void, Never>?
+    private var noteColor = Theme.warning
     /// How long a layer must be held before its layout appears, so quick chords don't flash it.
     let peekDelay = 0.6
 
@@ -124,6 +127,7 @@ final class CompanionModel: ObservableObject {
             hasPicker = true
             hasSearch = true
             hasTalk = true
+            hasPictures = true
             // Two symbols that swapped places, so the heatmap's note about changed keys shows.
             var before = Sample.fullKeymap
             before[Layout.symbolLayer].swapAt(13, 14)
@@ -185,7 +189,7 @@ final class CompanionModel: ObservableObject {
         session.awayAlreadySaved = { [weak self] batch in self?.store.wasSaved(awayBatch: batch) ?? false }
         notebook = Notebook(session: session, store: store)
         notebook.changed = { [weak self] in self?.totalsVersion += 1 }
-        session.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1) }
+        session.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1, yours: $2) }
         session.pickerKey = { [weak self] position in
             guard let self else { return }
             clipboard.pickerKey(position: position, cols: session.cols)
@@ -198,6 +202,11 @@ final class CompanionModel: ObservableObject {
         }
         clipboard.pressPaste = { [weak self] in self?.session.paste() }
         clipboard.forgetPaste = { [weak self] in self?.session.forgetPaste(.search) }
+        clipboard.takesPasteChanged = { [weak self] in
+            self?.offer()
+            self?.session.tellOffers()
+        }
+        clipboard.pictures.news = { [weak self] in self?.show($0) }
         session.talkChanged = { [weak self] in self?.dictation.talk($0) }
         dictation.began = { [weak self] in self?.clipboard.rememberBefore() }
         dictation.paste = { [weak self] in self?.clipboard.pasteDictated($0) }
@@ -257,6 +266,7 @@ final class CompanionModel: ObservableObject {
     private func offer() {
         session.offersPicker = clipboard.isWorking
         session.takesTalk = dictation.isWorking
+        session.takesPaste = clipboard.takesPaste
     }
 
     private func sync() {
@@ -273,6 +283,7 @@ final class CompanionModel: ObservableObject {
         if hasPicker != session.hasPicker { hasPicker = session.hasPicker }
         if hasSearch != session.hasSearch { hasSearch = session.hasSearch }
         if hasTalk != session.hasTalk { hasTalk = session.hasTalk }
+        if hasPictures != session.hasPictures { hasPictures = session.hasPictures }
         if sharesTotals != session.hasNotebook { sharesTotals = session.hasNotebook }
         if isReady, !wasReady {
             // The whole keymap has arrived. It stays when the keyboard goes, and is kept with the totals.
@@ -380,8 +391,18 @@ final class CompanionModel: ObservableObject {
 
     private func showBreakNote(_ text: String) { showNote(text, for: 20) }
 
-    private func showNote(_ text: String, for seconds: Double) {
+    /// Where a picture went: it names the machine, in case that is not the one you meant.
+    private func show(_ news: Pictures.News) {
+        switch news {
+        case let .sending(machine): showNote("Sending the picture to \(machine)", for: 60, color: Theme.good)
+        case let .sent(machine): showNote("The picture is on \(machine)", for: 2, color: Theme.good)
+        case let .failed(machine, why): showNote("The picture didn't reach \(machine): \(why)", for: 8)
+        }
+    }
+
+    private func showNote(_ text: String, for seconds: Double, color: Color = Theme.warning) {
         note = text
+        noteColor = color
         refreshOverlay()
         noteTask?.cancel()
         noteTask = Task { @MainActor [weak self] in
@@ -417,7 +438,7 @@ final class CompanionModel: ObservableObject {
         if capsWord { parts.append("Caps Word") }
         if let note { parts.append(note) }
         if showBadge, !parts.isEmpty {
-            let color = recording ? Color.red : stickyLayer.map(Theme.layer) ?? (capsWord ? Theme.good : Theme.warning)
+            let color = recording ? Color.red : stickyLayer.map(Theme.layer) ?? (capsWord ? Theme.good : noteColor)
             overlay.showBadge(Badge(text: parts.joined(separator: " · "), color: color))
         } else {
             overlay.hide()
@@ -430,6 +451,7 @@ final class CompanionModel: ObservableObject {
         guard let app, let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
         lastApp = AppRef(bundleID: id, name: app.localizedName ?? id)
         applyNumbersForFrontApp()
+        clipboard.frontAppChanged()
     }
 
     private func applyNumbersForFrontApp() {

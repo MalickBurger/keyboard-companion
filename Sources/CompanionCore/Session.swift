@@ -71,12 +71,16 @@ public final class KeyboardSession {
     public private(set) var hasTalk = false
     /// Whether the keyboard keeps pages of totals that the app gives it (see Notebook).
     public private(set) var hasNotebook = false
+    /// Whether the firmware has Enter + G, and leaves a paste to the app when told to.
+    public private(set) var hasPictures = false
     /// Counts the connections, so that a replugged keyboard isn't taken for the one before.
     public private(set) var connection = 0
     /// Whether the app keeps a clipboard history; the keyboard is told with every hello.
     public var offersPicker = false
     /// Whether the app listens itself while the talk key is held; told the same way.
     public var takesTalk = false
+    /// Whether the app wants to do the next paste itself; told the same way.
+    public var takesPaste = false
 
     public var send: ([UInt8]) -> Bool
     public var changed: () -> Void = {}
@@ -89,7 +93,7 @@ public final class KeyboardSession {
     public var awayAlreadySaved: (_ batch: UInt32) -> Bool = { _ in false }
 
     /// V is held for the clipboard picker, or let go of; and a key was tapped meanwhile.
-    public var pickerChanged: (_ open: Bool, _ plain: Bool) -> Void = { _, _ in }
+    public var pickerChanged: (_ open: Bool, _ plain: Bool, _ yours: Bool) -> Void = { _, _, _ in }
     public var pickerKey: (_ position: Int) -> Void = { _ in }
     public var searchAsked: () -> Void = {}
     /// The talk key is held, or let go of.
@@ -144,7 +148,7 @@ public final class KeyboardSession {
         reset()
         connection += 1
         state = .connecting
-        enqueue(Wire.hello(picker: offersPicker, talk: takesTalk))
+        enqueue(hello)
         changed()
     }
 
@@ -172,6 +176,7 @@ public final class KeyboardSession {
         hasSearch = false
         hasTalk = false
         hasNotebook = false
+        hasPictures = false
         keymapWanted = []
         awayWanted = []
         countRepliesLeft = 0
@@ -187,8 +192,18 @@ public final class KeyboardSession {
             if Self.counted.contains(request[1]) { countReplied() }
             if Self.retried.contains(request[1]) { queue.insert(request, at: 0) }  // safe to ask again
         }
-        if !queue.contains(where: { $0[1] == Wire.Command.hello.rawValue }) { enqueue(Wire.hello(picker: offersPicker, talk: takesTalk), now: now) }
+        if !queue.contains(where: { $0[1] == Wire.Command.hello.rawValue }) { enqueue(hello, now: now) }
         pump(now: now)
+    }
+
+    private var hello: [UInt8] { Wire.hello(picker: offersPicker, talk: takesTalk, pastes: takesPaste) }
+
+    /// Tells the keyboard at once what the app does for it now, ahead of anything waiting.
+    public func tellOffers() {
+        guard state == .ready else { return }
+        queue.removeAll { $0[1] == Wire.Command.hello.rawValue }
+        queue.insert(hello, at: 0)
+        pump()
     }
 
     /// Asks for the press totals; `collected` is called once all replies are in.
@@ -290,8 +305,8 @@ public final class KeyboardSession {
             recording = on
             changed()
             return
-        case let .picker(open, plain):
-            pickerChanged(open, plain)
+        case let .picker(open, plain, yours):
+            pickerChanged(open, plain, yours)
             return
         case let .pickerKey(position):
             pickerKey(position)
@@ -312,7 +327,7 @@ public final class KeyboardSession {
         let answered = inFlight.flatMap { Self.answers(report, $0) ? $0 : nil }
         if answered != nil { inFlight = nil }
         switch message {
-        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk, notebook):
+        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk, notebook, pictures):
             guard version == Wire.protocolVersion else {
                 state = .outdated(version)
                 changed()
@@ -327,6 +342,7 @@ public final class KeyboardSession {
             hasSearch = search
             hasTalk = talk
             hasNotebook = notebook
+            hasPictures = pictures
             if state != .ready && keymapWanted.isEmpty {
                 layerCount = layers
                 self.rows = rows

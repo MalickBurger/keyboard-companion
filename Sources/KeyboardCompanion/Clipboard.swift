@@ -45,6 +45,12 @@ final class ClipboardModel: ObservableObject {
     var pressPaste: () -> Void = {}
     /// Tells the keyboard that the search was closed without a choice.
     var forgetPaste: () -> Void = {}
+    /// Gets a picture into a terminal, as the path of a file.
+    let pictures: Pictures
+    /// Whether the next ordinary paste is this app's to do: a picture, going to a terminal. The
+    /// keyboard is told ahead, because it pastes the moment you let go of V.
+    private(set) var takesPaste = false
+    var takesPasteChanged: () -> Void = {}
 
     private let pasteboard: NSPasteboard
     private let store: ClipboardStore?
@@ -67,8 +73,9 @@ final class ClipboardModel: ObservableObject {
     static let focusGap = 0.12
     private(set) var searchPanel: SearchPanel?
 
-    init(pasteboard: NSPasteboard = .general, store: ClipboardStore? = nil, on: Bool? = nil, demo: Bool = false) {
+    init(pasteboard: NSPasteboard = .general, store: ClipboardStore? = nil, pictures: Pictures? = nil, on: Bool? = nil, demo: Bool = false) {
         self.pasteboard = pasteboard
+        self.pictures = pictures ?? Pictures(on: demo ? true : nil, demo: demo)
         self.store = store
         self.demo = demo
         seen = pasteboard.changeCount
@@ -76,6 +83,7 @@ final class ClipboardModel: ObservableObject {
         if !demo { checkAccess() }
         store?.trouble = { [weak self] problem in Task { @MainActor in self?.saveProblem = problem } }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in store?.finish() }
+        self.pictures.changed = { [weak self] in self?.reconsider() }
         if isOn {
             watch()
             load()
@@ -149,6 +157,7 @@ final class ClipboardModel: ObservableObject {
             history.clear()
             current = nil
         }
+        reconsider()
     }
 
     func checkAccess() {
@@ -174,16 +183,21 @@ final class ClipboardModel: ObservableObject {
 
     /// macOS doesn't say when something is copied, only how many times something was: that count is
     /// looked at twice a second, and the clipboard itself is read only when it has changed.
+    /// In a terminal it is looked at more often: a screenshot may be pasted straight after it was taken.
     private func watch() {
-        guard !demo, timer == nil else { return }
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
-        timer.tolerance = 0.1
+        guard !demo, isOn else { return }
+        let pace = pictures.isOn && pictures.terminalInFront() ? 0.2 : 0.5
+        guard timer?.timeInterval != pace else { return }
+        timer?.invalidate()
+        let timer = Timer(timeInterval: pace, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
+        timer.tolerance = pace / 5
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
     func look() {
         guard isOn else { return }
+        defer { reconsider() }
         checkAccess()
         let count = pasteboard.changeCount
         guard count != seen else { return }
@@ -191,6 +205,26 @@ final class ClipboardModel: ObservableObject {
         current = nil
         guard access == .allowed, let clip = read() else { return }
         current = history.add(clip)
+    }
+
+    /// Another app came to the front.
+    func frontAppChanged() {
+        guard isOn else { return }
+        watch()
+        look()
+    }
+
+    private func reconsider() {
+        let now = isWorking && pictures.isOn && currentPicture != nil && pictures.terminalInFront()
+        guard now != takesPaste else { return }
+        takesPaste = now
+        takesPasteChanged()
+    }
+
+    /// The picture that is on the clipboard now, if it is one that was kept.
+    private var currentPicture: Clip? {
+        guard let current, let clip = history.recent.first(where: { $0.id == current }) ?? history.pinned.lazy.compactMap({ $0 }).first(where: { $0.id == current }) else { return nil }
+        return clip.kind == .image ? clip : nil
     }
 
     private func read() -> Clip? {
@@ -220,7 +254,8 @@ final class ClipboardModel: ObservableObject {
 
     // MARK: The picker
 
-    func pickerChanged(open: Bool, plain: Bool) {
+    /// `yours`: V was let go of, and the keyboard left the paste to this app.
+    func pickerChanged(open: Bool, plain: Bool, yours: Bool = false) {
         showTask?.cancel()
         if open {
             look()  // something copied less than half a second ago
@@ -234,7 +269,7 @@ final class ClipboardModel: ObservableObject {
             }
             return
         }
-        if picker != nil, plain { pasteNewestPlain() }
+        if picker != nil, plain || yours { pasteNewest(plain: plain) }
         closePicker()
     }
 
@@ -252,7 +287,7 @@ final class ClipboardModel: ObservableObject {
             guard let clip = open.clip(slot) else { return }  // nothing on that key
             picker?.tapped.append(slot)
             let plain = open.plain
-            paste { [weak self] in self?.put(clip, plain: plain) }
+            paste { [weak self] in self?.offer(clip, plain: plain) }
         } else {
             picker?.plain.toggle()  // the only other key the keyboard passes on is Space
         }
@@ -274,35 +309,74 @@ final class ClipboardModel: ObservableObject {
             guard let self else { return }
             guard let choice else { return forgetPaste() }
             history.used(choice.id)
-            paste(after: Self.focusGap) { [weak self] in self?.put(choice, plain: plain) }
+            paste(after: Self.focusGap) { [weak self] in self?.offer(choice, plain: plain) }
         }
         searchPanel = panel
         if shown { panel.open() }
     }
 
-    /// What is on the clipboard now, without its formatting. Something marked private is pasted as
-    /// it is: putting it back as ordinary text would take the mark off.
-    private func pasteNewestPlain() {
+    /// What is on the clipboard now: a picture as the window in front can take it, anything else as
+    /// it is or without its formatting. Something marked private is pasted as it is: putting it back
+    /// as ordinary text would take the mark off.
+    private func pasteNewest(plain: Bool) {
         paste { [weak self] in
-            guard let self, !Clip.isPrivate(types: (pasteboard.types ?? []).map(\.rawValue)), let clip = read() else { return }
+            guard let self else { return nil }
+            look()  // the keyboard may have gone by what was there a moment ago
+            if let picture = currentPicture { return offer(picture) }
+            guard plain, !Clip.isPrivate(types: (pasteboard.types ?? []).map(\.rawValue)), let clip = read() else { return nil }
             let kept = current
             put(clip, plain: true)
             current = kept
+            return nil
         }
+    }
+
+    /// Puts a copy on the clipboard for the window in front. For a picture and a terminal that is a
+    /// path, and the picture itself follows once that has been pasted.
+    private func offer(_ clip: Clip, plain: Bool = false) -> Afterwards? {
+        guard let path = pictures.text(for: clip) else {
+            put(clip, plain: plain)
+            return nil
+        }
+        let mine = putPassing(path)
+        return Afterwards(gap: Self.dictatedGap) { [weak self] in
+            guard let self, !refused, pasteboard.changeCount == mine else { return }
+            put(clip)
+            reconsider()
+        }
+    }
+
+    /// Text that is only there to be pasted once: it isn't kept as a copy, by this or by other
+    /// clipboard apps, and doesn't go to your other devices. Gives the clipboard's count after it.
+    private func putPassing(_ text: String) -> Int {
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        pasteboard.writeObjects([item])
+        seen = pasteboard.changeCount
+        current = nil
+        return seen
+    }
+
+    /// What is left to do once a paste has been read, and how long that may take.
+    private struct Afterwards {
+        var gap: Double
+        var then: @MainActor () -> Void
     }
 
     /// One paste at a time: the clipboard is changed, the keyboard presses Cmd + V, and the app in
     /// front gets a moment to read it.
-    private func paste(after delay: Double = 0, gap: Double = pasteGap, then: @escaping @MainActor () -> Void = {}, _ prepare: @escaping @MainActor () -> Void) {
+    private func paste(after delay: Double = 0, _ prepare: @escaping @MainActor () -> Afterwards?) {
         let before = pasting
         pasting = Task { @MainActor [weak self] in
             await before?.value
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            prepare()
+            let after = prepare()
             self?.refused = false
             self?.pressPaste()
-            try? await Task.sleep(for: .seconds(gap))
-            then()
+            try? await Task.sleep(for: .seconds(after?.gap ?? Self.pasteGap))
+            after?.then()
         }
     }
 
@@ -340,21 +414,14 @@ final class ClipboardModel: ObservableObject {
 
     /// Pastes what was said. It isn't kept as a copy, and what was on the clipboard comes back.
     func pasteDictated(_ text: String) {
-        var mine = 0
-        paste(gap: Self.dictatedGap, then: { [weak self] in
-            guard let self, !refused, let before, pasteboard.changeCount == mine else { return }
-            putBack(before)
-        }) { [weak self] in
-            guard let self else { return }
+        paste { [weak self] in
+            guard let self else { return nil }
             if before?.count != pasteboard.changeCount { before = snapshot() }
-            pasteboard.prepareForNewContents(with: .currentHostOnly)  // not to your other devices
-            let item = NSPasteboardItem()
-            item.setString(text, forType: .string)
-            item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))  // for other clipboard apps
-            pasteboard.writeObjects([item])
-            mine = pasteboard.changeCount
-            seen = mine
-            current = nil
+            let mine = putPassing(text)
+            return Afterwards(gap: Self.dictatedGap) { [weak self] in
+                guard let self, !refused, let before, pasteboard.changeCount == mine else { return }
+                putBack(before)
+            }
         }
     }
 
@@ -368,6 +435,7 @@ final class ClipboardModel: ObservableObject {
         seen = pasteboard.changeCount
         current = before.kept
         self.before?.count = seen  // a dictation straight after finds it as it was
+        reconsider()
     }
 
     // MARK: The page
@@ -606,6 +674,7 @@ struct ClipboardView: View {
     /// Both of these delete copies for good, so they ask first.
     private enum Question { case off, clear }
     @State private var asking: Question?
+    @State private var shortcutIsSet = true
     private var hold: String { KeymapGuide.pickerKeys(base: model.shownKeymap.first ?? [], keys: model.shownKeys, cols: model.shownCols) }
     /// The whole history would make a very long page; the search finds the rest.
     private static let listed = 40
@@ -632,11 +701,17 @@ struct ClipboardView: View {
                 Notice(tone: .info, text: "Copies are being kept. The keyboard needs its new firmware before it can show them.", button: "Firmware") { model.section = .update }
             } else if clipboard.isOn, model.isReady, !model.hasSearch {
                 Notice(tone: .info, text: "The keyboard needs its new firmware before Num can open the search.", button: "Firmware") { model.section = .update }
+            } else if clipboard.isOn, model.isReady, !model.hasPictures {
+                Notice(tone: .info, text: "The keyboard needs its new firmware for \(grab ?? "screenshots") and for pasting pictures into a terminal.", button: "Firmware") { model.section = .update }
+            } else if let grab, model.isReady, model.hasPictures, !shortcutIsSet {
+                Notice(tone: .warning, text: "\(grab) presses ⌃⇧⌘4, which takes no screenshot on this Mac. Under Keyboard Shortcuts, Screenshots, set “Copy picture of selected area to the clipboard” to ⌃⇧⌘4.",
+                       button: "Open System Settings") { ScreenshotShortcut.openSettings() }
             }
             HStack(alignment: .top, spacing: Theme.gap) {
                 recent.frame(width: 612)
                 VStack(spacing: Theme.gap) {
                     pinned.fixedSize(horizontal: false, vertical: true)
+                    PicturesCard(pictures: clipboard.pictures, hold: hold, isOn: clipboard.isOn).fixedSize(horizontal: false, vertical: true)
                     Card(title: "What is kept") {
                         Text("Your last \(ClipboardHistory.limit.formatted()) copies and your pins, encrypted on this Mac. The key is in your keychain, so no other app can read them without macOS asking you. Time Machine leaves them out.\n\nPasswords aren't kept at all when the app you copy them from marks them as private, as most password managers do.\n\nSwitching the history off deletes the copies. Pins stay.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -645,7 +720,11 @@ struct ClipboardView: View {
                 }
             }
         }
-        .onAppear { clipboard.checkAccess() }
+        .onAppear {
+            clipboard.checkAccess()
+            checkShortcut()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in checkShortcut() }
         .confirmationDialog(asking == .off ? "Switch the history off and delete your copies?" : "Delete all your copies?",
                             isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { question in
             Button(question == .off ? "Switch off and delete" : "Delete", role: .destructive) {
@@ -653,6 +732,9 @@ struct ClipboardView: View {
             }
         } message: { _ in Text("Pinned copies stay. This can't be undone.") }
     }
+
+    private var grab: String? { KeymapGuide.screenshotKeys(base: model.shownKeymap.first ?? [], keys: model.shownKeys, cols: model.shownCols) }
+    private func checkShortcut() { shortcutIsSet = model.demo || ScreenshotShortcut.isSet }
 
     private var recent: some View {
         Card(title: "Recent") {
