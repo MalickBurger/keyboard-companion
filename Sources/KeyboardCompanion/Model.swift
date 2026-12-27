@@ -268,6 +268,7 @@ final class CompanionModel: ObservableObject {
             MainActor.assumeIsolated { self?.frontAppChanged(app) }
         }
         frontAppChanged(NSWorkspace.shared.frontmostApplication)
+        lookAtHabits()  // the totals so far may do, also before a keyboard is connected
         opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 
