@@ -63,7 +63,7 @@ public enum Openable: Equatable, Sendable {
     }
 }
 
-/// What goes in alacritty.toml for Cmd + O.
+/// What goes in alacritty.toml: for Cmd + O, and for the keys that jump a word.
 public enum Alacritty {
     /// Addresses first, then anything with a slash in it, then file names on their own.
     public static let hint = #"https?://[^\s<>"`{}|\\^]+|(localhost|127\.0\.0\.1|0\.0\.0\.0):[0-9]+([/?#][^\s<>"`{}|\\^]*)?|[^\s<>"\x27`{}|\\^:,;*?$&=()\[\]/]*/[^\s<>"\x27`{}|\\^:,;*?$&=]+|[^\s<>"\x27`{}|\\^:,;*?$&=()\[\]/]+\.(png|jpe?g|gif|webp|heic|svg|pdf|md|txt|log|csv|tsv|json|ya?ml|toml|html?|xlsx|docx|pptx|mp4|mov)"#
@@ -86,6 +86,17 @@ public enum Alacritty {
         command = "open"
         mouse = { enabled = true }
         binding = { key = "O", mods = "Control|Shift" }
+
+        # Option + Left and Right: a word back or on, in shells that don't know those keys, over ssh too
+        [[keyboard.bindings]]
+        key = "ArrowLeft"
+        mods = "Alt"
+        chars = "\\u001Bb"
+
+        [[keyboard.bindings]]
+        key = "ArrowRight"
+        mods = "Alt"
+        chars = "\\u001Bf"
         """
     }
 }

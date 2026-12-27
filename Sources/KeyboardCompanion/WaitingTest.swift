@@ -17,11 +17,17 @@ enum WaitingTest {
 
         /// A new one each time, as if some time had passed since the last press.
         var isInFront = false, opened: [String] = [], told: [WaitingClaude.News] = []
+        var front: URL? = URL(fileURLWithPath: "/Applications/Editor.app"), isThere = true
         func start() -> WaitingClaude {
             let waiting = WaitingClaude(files: WaitingClaude.Files(home: home))
             waiting.isInFront = { isInFront }
             waiting.open = { opened.append(String($0.lastPathComponent.dropFirst(6))) }
             waiting.news = { told.append($0) }
+            waiting.front = { front }
+            waiting.bring = {
+                if isThere { opened.append($0.deletingPathExtension().lastPathComponent) }
+                return isThere
+            }
             return waiting
         }
 
@@ -35,13 +41,27 @@ enum WaitingTest {
         told = []
         let waiting = start()
         check(waiting.look().count == 2 && waiting.count == 2, "those that wait are counted, the one at work isn't")
-        waiting.openNext()
-        waiting.openNext()
-        waiting.openNext()
-        check(opened == ["b", "a", "b"] && told.isEmpty, "each press opens the next, the longest wait first: \(opened)")
+        for _ in 0..<4 { waiting.openNext() }
+        check(opened == ["b", "a", "Editor", "b"] && told == [.back], "each press opens the next, the longest wait first, and after the last it is back to the app you were in: \(opened)")
 
-        opened = []
+        (opened, told, isThere) = ([], [], false)
+        let quit = start()
+        for _ in 0..<4 { quit.openNext() }
+        check(opened == ["b", "a", "b", "a"] && told.isEmpty, "an app that you quit meanwhile isn't started again: round once more: \(opened)")
+        (isThere, opened) = (true, [])
+        front = nil
+        let nowhere = start()
+        for _ in 0..<3 { nowhere.openNext() }
+        check(opened == ["b", "a", "b"], "nor is there a way back from nowhere")
+        front = URL(fileURLWithPath: "/Applications/Editor.app")
+
+        (opened, told) = ([], [])
         isInFront = true
+        let working = start()
+        for _ in 0..<3 { working.openNext() }
+        check(opened == ["b", "a", "c"] && told == [.back], "or back to the conversation you were in: \(opened)")
+
+        (opened, told) = ([], [])
         start().openNext()
         check(opened == ["b"], "from one that doesn't wait, it goes to the longest wait")
 

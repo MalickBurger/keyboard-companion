@@ -203,7 +203,7 @@ public enum KeymapGuide {
         }
         let repeatKey = keys.first { Keycodes.label(base[at($0)]).main == "repeat" }
         if let num = keys.first(where: { (0x4000...0x4FFF).contains(base[at($0)]) && base[at($0)] & 0xFF == 0x72 }) {
-            tips.append(HowTo(title: "Numbers", steps: "Tap \(place(num)) for numbers: they switch off by themselves at the next Space or Enter. Tap it twice and they stay on until you tap it again."))
+            tips.append(HowTo(title: "Numbers", steps: "Tap \(place(num)) for numbers: they switch off by themselves at the next Space, Enter or letter, so 5pm and 3 k need no extra tap. The right hand keeps its letters meanwhile; hold J, K or L for a modifier with a number. Tap it twice and they stay on until you tap it again."))
         }
         if let select = find(0x7E48) {
             var steps = "\(Keycodes.layerName(select.layer)) \(place(select.key)) selects the word under the cursor."
@@ -228,7 +228,7 @@ public enum KeymapGuide {
     /// The steps for keys pressed together whose name doesn't say enough, for whichever of them keymap.c has.
     public static func howTos(combos: [Shortcut]) -> [HowTo] {
         combos.filter { $0.result == "Waiting Claude" }.map {
-            HowTo(title: $0.result, steps: "Press \($0.keys.replacingOccurrences(of: " + ", with: " and ")) together to open the conversation in Claude's app that has waited longest, and again for the next. One waits when it asks you something, or has finished and you haven't looked at it since. The number beside the keyboard in the menu bar is how many wait.")
+            HowTo(title: $0.result, steps: "Press \($0.keys.replacingOccurrences(of: " + ", with: " and ")) together to open the conversation in Claude's app that has waited longest, and again for the next. After the last one it takes you back to where you were. One waits when it asks you something, or has finished and you haven't looked at it since. The number beside the keyboard in the menu bar is how many wait. With the switch in Settings on, a question shows in a popup first: H, J, K and L pick, Enter sends, and you stay in your window.")
         }
     }
 

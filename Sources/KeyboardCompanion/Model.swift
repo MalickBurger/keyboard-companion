@@ -72,6 +72,8 @@ final class CompanionModel: ObservableObject {
     @Published private(set) var lastApp: AppRef?
     @Published private(set) var lastCollected: Date?
     @Published private(set) var totalsVersion = 0
+    /// The quicker way you are getting used to.
+    @Published private(set) var habits = HabitPlan() { didSet { if habits != oldValue { saveHabits() } } }
 
     @Published var showLayouts: Bool { didSet { defaults.set(showLayouts, forKey: "showLayouts"); refreshOverlay() } }
     @Published var showBadge: Bool { didSet { defaults.set(showBadge, forKey: "showBadge"); refreshOverlay() } }
@@ -95,6 +97,12 @@ final class CompanionModel: ObservableObject {
     let demo: Bool
     /// The Claude conversations that wait for you.
     let waiting = WaitingClaude()
+    /// The same things from the Mac's own keyboard.
+    let macKeys: MacKeys
+    /// Whether what is going on was started there: then no keyboard waits to press Cmd + V.
+    private var fromMac = false
+    /// What they ask, answered from a popup.
+    let questions: ClaudeQuestions
     private let defaults = UserDefaults.standard
     private let links: [Keyboard: HIDLink] = [.piantor: HIDLink(), .toucan: HIDLink.toucan()]
     private var keyboards: Keyboards!
@@ -125,10 +133,13 @@ final class CompanionModel: ObservableObject {
         } else {
             numberApps = []
         }
+        if !demo, let data = defaults.data(forKey: "habits"), let plan = try? JSONDecoder().decode(HabitPlan.self, from: data) { habits = plan }
+        questions = ClaudeQuestions(demo: demo)
+        macKeys = MacKeys(on: demo ? true : nil)
         if demo {
             stores = [.piantor: CountsStore(url: nil), .toucan: CountsStore(url: nil)]
             bothTotals = CountsStore(together: Keyboard.allCases.compactMap { [stores] in stores[$0] })
-            Sample.fill(piantor: stores[.piantor]!, toucan: stores[.toucan]!)
+            habits = Sample.fill(piantor: stores[.piantor]!, toucan: stores[.toucan]!)
             clipboard = ClipboardModel.sample()
             dictation = DictationModel(on: true, fixes: [WordFix(heard: "get push", write: "git push"), WordFix(heard: "key map", write: "keymap")].compactMap { $0 }, demo: true)
             for (board, name) in [(Keyboard.piantor, "Piantor Pro (sample)"), (.toucan, "Toucan (sample)")] {
@@ -161,6 +172,7 @@ final class CompanionModel: ObservableObject {
                 sync()
                 lastCollected = Date()
                 totalsVersion += 1
+                lookAtHabits()
                 trackTyping(presses: collected.presses.joined().reduce(0) { $0 + Int($1) })
             }
             session.awayCollected = { [weak self] batch, presses, holds in
@@ -174,18 +186,17 @@ final class CompanionModel: ObservableObject {
         }
         for keyboard in keyboards.all {
             keyboard.changed = { [weak self] in self?.sync() }
-            keyboard.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1, yours: $2) }
+            keyboard.pickerChanged = { [weak self] in self?.fromMac = false; self?.clipboard.pickerChanged(open: $0, plain: $1, yours: $2) }
             keyboard.pickerKey = { [weak self, unowned keyboard] in self?.clipboard.pickerKey(position: $0, cols: keyboard.cols) }
-            keyboard.searchAsked = { [weak self] in self?.clipboard.openSearch() }
-            keyboard.pasted = { [weak self] ok in
-                // The copy is on the clipboard all the same, so say how to get it out.
-                if !ok { self?.clipboard.refused = true }
-                if !ok { self?.showNote("Copied: press Cmd + V to paste", for: 4) }
-            }
-            keyboard.talkChanged = { [weak self] in self?.dictation.talk($0) }
+            keyboard.searchAsked = { [weak self] in self?.fromMac = false; self?.clipboard.openSearch() }
+            keyboard.pasted = { [weak self] ok in if !ok { self?.pasteYourself() } }
+            keyboard.talkChanged = { [weak self] in self?.fromMac = false; self?.dictation.talk($0) }
         }
-        clipboard.pressPaste = { [weak self] in self?.keyboards.paste() }
-        clipboard.forgetPaste = { [weak self] in self?.keyboards.forgetPaste(.search) }
+        clipboard.pressPaste = { [weak self] in
+            guard let self else { return }
+            if !fromMac { keyboards.paste() } else if !macKeys.paste() { pasteYourself() }
+        }
+        clipboard.forgetPaste = { [weak self] in self?.forgetPaste(.search) }
         clipboard.takesPasteChanged = { [weak self] in
             self?.offer()
             self?.keyboards.tellOffers()
@@ -200,14 +211,26 @@ final class CompanionModel: ObservableObject {
         }
         Shortcut.answer(to: .window) { windowShot.shoot() }
         waiting.news = { [weak self] in self?.showNote($0.text, for: 2, color: Theme.good) }
+        waiting.show = { [questions] in questions.show($0) }
+        waiting.shown = { [questions] in questions.leave() }
+        waiting.looked = { [questions] in questions.check() }
+        questions.news = { [weak self] in self?.showNote($0.text, for: 2, color: Theme.good) }
         waiting.watch()
-        Shortcut.answer(to: .waiting) { [waiting] in waiting.openNext() }
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { opener.closeTunnels() }
+        Shortcut.answer(to: .waiting) { [waiting, questions] in
+            questions.opens = "D + K"
+            waiting.openNext()
+        }
+        macKeys.act = { [weak self] in self?.act($0, down: $1, windowShot) }
+        macKeys.start()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                opener.closeTunnels()
+                self?.questions.stop()
+            }
         }
         dictation.began = { [weak self] in self?.clipboard.rememberBefore() }
         dictation.paste = { [weak self] in self?.clipboard.pasteDictated($0) }
-        dictation.forgetPaste = { [weak self] in self?.keyboards.forgetPaste(.talk) }
+        dictation.forgetPaste = { [weak self] in self?.forgetPaste(.talk) }
         dictation.redrawn = { [weak self] in self?.refreshOverlay() }
         clipboard.pickerRedrawn = { [weak self] in self?.refreshOverlay() }
         for board in Keyboard.allCases {
@@ -220,7 +243,7 @@ final class CompanionModel: ObservableObject {
             }
             link.disconnected = { [weak self, unowned keyboard] in
                 keyboard.disconnected()
-                guard let self, keyboards.asker === keyboard else { return }
+                guard let self, keyboards.asker === keyboard, !fromMac else { return }
                 clipboard.pickerChanged(open: false, plain: false)  // V can't be let go of any more
                 dictation.talk(false)  // nor the talk key
             }
@@ -258,6 +281,38 @@ final class CompanionModel: ObservableObject {
             loginNote = "Couldn't change this: \(error.localizedDescription)"
         }
         opensAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    /// The copy is on the clipboard all the same, so say how to get it out.
+    private func pasteYourself() {
+        clipboard.refused = true
+        showNote("Copied: press Cmd + V to paste", for: 4)
+    }
+
+    private func forgetPaste(_ what: Wire.Unpasted) { if !fromMac { keyboards.forgetPaste(what) } }
+
+    /// One of the shortcuts on the Mac's own keyboard.
+    private func act(_ act: MacKeys.Act, down: Bool, _ windowShot: WindowShot) {
+        guard down else {
+            if act == .talk, fromMac { dictation.talk(false) }
+            return
+        }
+        switch act {
+        case .waiting:
+            questions.opens = "\(MacKeys.held) K"
+            waiting.openNext()
+        case .window: windowShot.shoot()
+        case .clipboard, .download:
+            guard clipboard.isWorking else { return showNote("The clipboard history is off: the Clipboard page has the switch", for: 4) }
+            fromMac = true
+            if act == .clipboard { return clipboard.openSearch() }
+            guard clipboard.downloads.isOn else { return showNote("The newest download is off: the Clipboard page has the switch", for: 4) }
+            clipboard.pasteNewestDownload { [weak self] in self?.showNote("There is no download to paste", for: 4) }
+        case .talk:
+            guard dictation.isWorking else { return showNote("Dictation is off or not ready: see Settings", for: 4) }
+            fromMac = true
+            dictation.talk(true)
+        }
     }
 
     /// Whether a keyboard is connected and answers.
@@ -565,6 +620,19 @@ final class CompanionModel: ObservableObject {
         }
         try text.write(to: file, atomically: true, encoding: .utf8)
         totalsVersion += 1
+    }
+
+    // MARK: Habits
+
+    private func saveHabits() {
+        if !demo, let data = try? JSONEncoder().encode(habits) { defaults.set(data, forKey: "habits") }
+    }
+
+    func startHabit(_ habit: Habit) { habits.start(habit, on: CountsStore.dayKey(Date())) }
+
+    /// Picks the first habit once there is enough typing to go by, and notes when one has stuck.
+    private func lookAtHabits() {
+        habits.look(today: CountsStore.dayKey(Date())) { bothTotals.keys(of: $0)?.isOffered == true ? bothTotals.days(of: $0) : nil }
     }
 
     func eraseTotals() {

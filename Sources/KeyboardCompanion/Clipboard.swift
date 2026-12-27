@@ -330,12 +330,27 @@ final class ClipboardModel: ObservableObject {
     private func pasteDownload(_ download: NewestDownload.Found) {
         guard download.newest != nil || download == .looking else { return }  // the key may come before the folder has been read
         picker?.tapped.append(ClipboardKeys.download)
+        pasteDownload()
+        if picker?.visible == true { pickerRedrawn() }
+    }
+
+    /// `missing`: there was nothing to paste.
+    private func pasteDownload(missing: @escaping () -> Void = {}) {
         paste { [weak self] in
-            guard let self, let newest = await downloads.newest() else { return Afterwards(gap: 0, presses: false) {} }
+            guard let self, let newest = await downloads.newest() else {
+                missing()
+                return Afterwards(gap: 0, presses: false) {}
+            }
             history.add(newest.clip)  // a copy like any other from here on
             return offer(newest.clip)
         }
-        if picker?.visible == true { pickerRedrawn() }
+    }
+
+    /// The newest download without the popup, for the Mac's own keyboard.
+    func pasteNewestDownload(missing: @escaping () -> Void) {
+        look()
+        downloads.refresh()
+        pasteDownload(missing: missing)
     }
 
     /// Num while V is held: a window to find any copy by its words. `shown: false` is for the tests,

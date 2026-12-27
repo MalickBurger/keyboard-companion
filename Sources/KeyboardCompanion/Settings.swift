@@ -29,6 +29,10 @@ struct SettingsView: View {
                         .opacity(model.breakReminders ? 1 : 0.5)
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    ClaudeCard(questions: model.questions)
+                        .fixedSize(horizontal: false, vertical: true)
+                    MacKeysCard(keys: model.macKeys)
+                        .fixedSize(horizontal: false, vertical: true)
                     Card(title: "This app") {
                         SettingRow("Open at login", "Totals are only collected while the app runs",
                                    isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
@@ -93,6 +97,22 @@ struct SettingsView: View {
         if model.lacks(\.sharesTotals) { return "After the firmware update" }
         let macs = model.bothTotals.macs.map { mac in mac.until.map { "\(mac.name), up to \(Words.shortDay($0))" } ?? mac.name }
         return macs.isEmpty ? "None yet" : macs.joined(separator: " · ")
+    }
+}
+
+/// Whether what Claude asks can be answered from a popup.
+private struct ClaudeCard: View {
+    @ObservedObject var questions: ClaudeQuestions
+
+    var body: some View {
+        Card(title: "Claude", info: "This puts a line in Claude Code's settings that has Claude tell this app what it asks. Switching it off takes that line out again. Questions are shown and forgotten, never kept. Claude shows each one in its own window as well, and the first answer counts.") {
+            SettingRow("Answer Claude from a popup", questions.isPossible ? "D + K shows what it asks: pick an answer without leaving your window" : "Claude Code isn't on this Mac",
+                       isOn: Binding(get: { questions.isOn }, set: { questions.setOn($0) }))
+                .disabled(!questions.isPossible)
+            if let trouble = questions.trouble {
+                Text(trouble).font(.caption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

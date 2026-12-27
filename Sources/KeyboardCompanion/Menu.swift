@@ -46,6 +46,7 @@ struct MenuView: View {
             VStack(spacing: 1) {
                 MenuRow("Keymap", icon: AppSection.keymap.icon) { open(.keymap) }
                 MenuRow("Your typing", icon: AppSection.heatmap.icon) { open(.heatmap) }
+                MenuRow("Habits", icon: AppSection.habits.icon, detail: habit) { open(.habits) }
                 MenuRow("Practice", icon: AppSection.practice.icon) { open(.practice) }
                 MenuRow("Firmware", icon: AppSection.update.icon, detail: model.needsFirmware ? "Changes to install" : nil) { open(.update) }
                 MenuRow("Settings", icon: AppSection.settings.icon) { open(.settings) }
@@ -59,6 +60,9 @@ struct MenuView: View {
         .padding(10)
         .frame(width: 292)
     }
+
+    /// The one you are working on, as a reminder.
+    private var habit: String? { model.habits.current.map { model.habits.stuck($0) == nil ? $0.title : "It stuck" } }
 
     private func figure(_ value: String, _ name: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -146,9 +150,13 @@ private struct MenuRow: View {
 struct LayerOverlay: View {
     let layer: Int
     let content: KeymapContent
+    /// The keys of the habit you are working on.
+    let quick: Set<Int>
 
     @MainActor init(layer: Int, model: CompanionModel) {
         self.layer = layer
+        let habit = model.habits.current.flatMap { model.habits.stuck($0) == nil ? model.habitKeys($0) : nil }
+        quick = habit?.layer == layer ? habit?.quick ?? [] : []
         content = KeymapContent(model: model)
     }
 
@@ -159,9 +167,9 @@ struct LayerOverlay: View {
                 Text(Keycodes.layerName(layer)).font(.system(size: 16, weight: .bold))
             }
             Board(keys: content.keys, unit: 58) { key in
-                let held = content.isHeld(key, on: layer)
-                LayerCap(legend: content.legend(key, on: layer), fill: held ? Theme.layer(layer) : Theme.key,
-                         edge: held ? .clear : Theme.keyEdge, ink: held ? Theme.onColor : nil, size: 19)
+                let held = content.isHeld(key, on: layer), quick = quick.contains(content.position(key))
+                LayerCap(legend: content.legend(key, on: layer), fill: quick ? Theme.good : held ? Theme.layer(layer) : Theme.key,
+                         edge: quick || held ? .clear : Theme.keyEdge, ink: quick || held ? Theme.onColor : nil, size: 19)
             }
         }
         .padding(.horizontal, 18)

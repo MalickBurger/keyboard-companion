@@ -1,6 +1,6 @@
 # Keyboard Companion
 
-A menu bar app for my [Piantor Pro](https://github.com/beekeeb/piantor) and [Toucan2](https://beekeeb.com/introducing-toucan2/) keyboards. It shows the keyboard's layers, counts key use, keeps a clipboard history and takes dictation. It only works with keyboards that run my firmware.
+A menu bar app for my [Piantor Pro](https://github.com/beekeeb/piantor) and [Toucan2](https://beekeeb.com/introducing-toucan2/) keyboards. It shows the keyboard's layers, counts key use, keeps a clipboard history and takes dictation. Most of it needs a keyboard that runs my firmware. The clipboard search, dictation, the picture of a window and the jump to a waiting Claude also have shortcuts on the Mac's own keyboard, with Control and Option; Settings lists them.
 
 It needs macOS 14 or later, and macOS 26 or later for dictation. Building it needs Apple's Command Line Tools with Swift 6.2 or later; `swift --version` shows yours.
 
@@ -36,6 +36,8 @@ To update, quit the app, run `git pull` and do the same again. To remove it, qui
 - Clipboard history is off until you switch it on. It is saved encrypted, with the key in your login keychain, and skips copies that password managers mark as private.
 - A key in the clipboard popup can paste the newest file in Downloads. That is off until you switch it on, and macOS then asks to allow the folder.
 - With Claude's Mac app installed, it reads the times, states and titles of its conversations from the files that app keeps, to show how many wait for you. It never reads what was said.
+- A switch in Settings lets you answer Claude's multiple-choice questions from a popup. It is off at first. Switched on, it adds a hook to `~/.claude/settings.json` that passes each question to this app on the same Mac; the question is shown and forgotten. Switched off, the hook is taken out.
+- For the Mac's own keyboard it can press Cmd + V for you, if you allow Accessibility. Without that you press it yourself.
 - Dictation is off until you switch it on. Apple's speech engine on the Mac does the listening. Neither the sound nor the words are saved.
 - The Firmware page runs the `qmk` tool for the Piantor and GitHub's `gh` for the Toucan2, only when you press its button. It does nothing on a Mac without my keymap.
 - The app has no Apple developer certificate. Some companies block such apps, so ask before you use it on a work Mac.

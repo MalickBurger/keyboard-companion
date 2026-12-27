@@ -312,7 +312,7 @@ struct AlacrittyLines: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add these to the end of ~/.config/alacritty/alacritty.toml. Then Cmd + O puts a letter on every path and address on the screen, and tapping the letter opens it here.")
+            Text("Add these to the end of ~/.config/alacritty/alacritty.toml. Then Cmd + O puts a letter on every path and address on the screen, and tapping the letter opens it here. The last two make the Nav layer's word keys work in a shell.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             Text(lines).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             Button {

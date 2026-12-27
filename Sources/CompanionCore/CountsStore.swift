@@ -686,6 +686,55 @@ public final class CountsStore {
         }
     }
 
+    /// Where the keyboard this is about has a habit's keys; of both, the one whose firmware offers it.
+    public func keys(of habit: Habit) -> Habit.Keys? {
+        if both.isEmpty { return keymap.flatMap { habit.keys(keymap: $0.layers, cols: $0.cols, routes: routeList) } }
+        let found = both.compactMap { $0.keys(of: habit) }
+        return found.first(where: \.isOffered) ?? found.first
+    }
+
+    /// Every day on which a habit could be counted, on all your Macs, for the keyboards that offer it (or for all of
+    /// them, when none does yet).
+    public func days(of habit: Habit) -> [HabitDay] {
+        if !both.isEmpty {
+            let offered = both.filter { $0.keys(of: habit)?.isOffered == true }
+            return Self.together((offered.isEmpty ? both : offered).flatMap { $0.days(of: habit) })
+        }
+        guard let keys = keys(of: habit) else { return [] }
+        return Self.together(parts(.all).filter { !$0.away }.flatMap { part in
+            part.days.compactMap { day, counts -> HabitDay? in
+                // Not from before the long way's keys were what they are now, nor the day itself. Backspaces
+                // compare with the slips they took back, so they need a whole day of those too.
+                guard !keys.slow.contains(where: { part.keysFrom[Self.name($0.layer, $0.at)].map { day <= $0.day } ?? false }),
+                      habit != .deleting || day > part.mistakesSince ?? "9" else { return nil }
+                let sum = { (rows: [String: [Int]]?) in rows?.values.joined().reduce(0, +) ?? 0 }
+                let taps = { (spots: Set<Habit.Keys.Spot>) in
+                    spots.reduce(0) { total, spot in
+                        let count = { (rows: [String: [Int]], kind: String) -> Int in
+                            let n = rows[String(spot.layer)].flatMap { spot.at < $0.count ? $0[spot.at] : nil } ?? 0
+                            return part.keysFrom[Self.name(spot.layer, spot.at)]?.after(n, kind, on: day) ?? n
+                        }
+                        return total + max(0, count(counts.presses, "presses") - count(counts.holds, "holds"))
+                    }
+                }
+                let slow = taps(keys.slow)
+                switch habit {
+                case .words: return HabitDay(day: day, presses: sum(counts.presses), detours: slow, quick: taps(keys.used))
+                case .deleting:
+                    let quick = keys.shortcut.flatMap { counts.routes?[$0] } ?? 0
+                    return HabitDay(day: day, presses: sum(counts.presses), detours: max(0, slow - quick - sum(counts.mistakes)), quick: quick)
+                case .numbers: return HabitDay(day: day, presses: sum(counts.presses), detours: slow, quick: max(0, taps(keys.used) - slow))
+                }
+            }
+        })
+    }
+
+    private static func together(_ days: [HabitDay]) -> [HabitDay] {
+        Dictionary(grouping: days, by: \.day).map { day, all in
+            HabitDay(day: day, presses: all.reduce(0) { $0 + $1.presses }, detours: all.reduce(0) { $0 + $1.detours }, quick: all.reduce(0) { $0 + $1.quick })
+        }.sorted { $0.day < $1.day }
+    }
+
     /// Totals for a period: layer -> position -> count. `byLabel` is for views that show the
     /// counts under what each key types now: presses from before a key was changed are left out.
     /// `alongside` keeps to the typing in which that was counted too, to compare the two.

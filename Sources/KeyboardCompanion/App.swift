@@ -105,6 +105,11 @@ struct KeyboardCompanionApp: App {
             Thread.sleep(forTimeInterval: 0.3)
             exit(1)
         }
+        // From Claude Code, with what Claude asks: the app that is running shows it and has the answer.
+        if arguments.count > 1, arguments[1] == ClaudeHook.flag {
+            ClaudeLine.ask(at: arguments.count > 2 ? URL(fileURLWithPath: arguments[2]) : ClaudeLine.place)
+            exit(0)
+        }
         if let flag = arguments.firstIndex(of: "--render"), flag + 1 < arguments.count {
             Previews.render(to: URL(fileURLWithPath: arguments[flag + 1]), only: flag + 2 < arguments.count ? arguments[flag + 2] : nil)
             exit(0)
@@ -119,6 +124,10 @@ struct KeyboardCompanionApp: App {
         }
         if arguments.contains("--clipboard-test") {
             ClipboardTest.run()
+            exit(0)
+        }
+        if arguments.contains("--claude-test") {
+            ClaudeTest.run()
             exit(0)
         }
         if let flag = arguments.firstIndex(of: "--picture-test"), flag + 2 < arguments.count {
@@ -212,6 +221,15 @@ enum Previews {
         for (query, name) in [("", "search"), ("the no", "search-words"), ("zebra", "search-none")] {
             floating(SearchView(search: model.clipboard.pretendSearch(query)) { _ in }, name)
         }
+        let asked = Answering(asks: Sample.asks, title: "Tidy up the photo importer")
+        func asking(_ name: String) { floating(AskView(answering: asked).frame(width: AskView.width, height: AskView.height(of: asked.asks, title: asked.title), alignment: .top).background(AskView.back), name) }
+        asking("ask")
+        asked.choose(0)
+        asking("ask-picked")
+        _ = asked.next()
+        asked.choose(0)
+        asked.choose(2)
+        asking("ask-several")
         func talk(_ phase: DictationModel.Phase, _ heard: String, _ level: Float, _ name: String) {
             model.dictation.pretend(phase, heard: heard, level: level)
             floating(TalkOverlay(dictation: model.dictation), name)
@@ -270,6 +288,7 @@ enum Previews {
         main(.timing, "timing-toucan", board: .toucan)
         main(.rhythm, "rhythm")
         main(.practice, "practice")
+        main(.habits, "habits")
         main(.settings, "settings")
         model.dictation.pretend(.idle, readiness: .microphoneDenied)
         main(.settings, "settings-no-microphone")

@@ -517,6 +517,16 @@ enum ClipboardTest {
         tapLast()
         check(!download.isDenied && landed.last == "later.txt", "and works once it may")
         letGo()
+        var missing = 0
+        let pastes = landed.count
+        arrives("straight.txt")
+        loader.pasteNewestDownload { missing += 1 }
+        spin(0.4)
+        check(landed.count == pastes + 1 && landed.last == "straight.txt" && missing == 0, "the Mac's own keyboard pastes it without the popup")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+        loader.pasteNewestDownload { missing += 1 }
+        spin(0.4)
+        check(landed.count == pastes + 1 && missing == 1, "and says so when there is none")
         loader.quitForTest()
 
         // On disk: copies deleted while macOS is still asking for the key.
@@ -585,7 +595,6 @@ enum ClipboardTest {
         spin(0.2)
         check(off.history.pinned.compactMap { $0?.text } == ["two"], "and the pin is there when it is on again")
         OpenerTest.run(in: shelf, check: check, spin: spin)
-        WaitingTest.run(in: shelf, check: check)
         print(failed == 0 ? "clipboard test: all passed" : "clipboard test: \(failed) failed")
         if failed > 0 { exit(1) }
     }

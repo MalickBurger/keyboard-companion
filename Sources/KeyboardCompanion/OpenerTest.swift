@@ -196,15 +196,36 @@ enum OpenerTest {
         told = []
         var others = 0
         check(Shortcut.answer(to: .window) { shot.shoot() } && Shortcut.answer(to: .waiting) { others += 1 }, "both shortcuts are free")
-        func press(_ key: UInt32) -> Bool {
+        func press(_ key: UInt32, _ kind: Int = kEventHotKeyPressed) -> Bool {
             var id = EventHotKeyID(signature: 0, id: key)
-            guard CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &pressed) == noErr else { return false }
+            guard CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kind), 0, 0, &pressed) == noErr else { return false }
             SetEventParameter(pressed, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), MemoryLayout<EventHotKeyID>.size, &id)
             return SendEventToEventTarget(pressed, GetApplicationEventTarget()) == noErr
         }
         check(press(Shortcut.Key.window.rawValue) && told == [.noWindow] && others == 0, "the app answers to the one for a window")
         check(press(Shortcut.Key.waiting.rawValue) && told == [.noWindow] && others == 1, "and to the one for a waiting Claude, each with its own")
         check(!press(99), "and to no other")
+
+        // The Mac's own keyboard.
+        let mac = MacKeys(on: true)
+        var acts: [String] = [], pastes = 0, may = false
+        mac.act = { acts.append("\($0) \($1 ? "down" : "up")") }
+        mac.mayPress = { may }
+        mac.press = { pastes += 1 }
+        mac.start()
+        for act in MacKeys.Act.allCases { _ = press(act.key.rawValue) }
+        check(acts == ["waiting down", "clipboard down", "download down", "talk down", "window down"], "Control, Option and a letter start each thing: \(acts)")
+        acts = []
+        check(press(Shortcut.Key.macTalk.rawValue, kEventHotKeyReleased) && acts == ["talk up"], "and letting go is noticed, to stop talking")
+        check(Set(MacKeys.Act.allCases.map(\.letter)).count == MacKeys.Act.allCases.count, "each has its own letter")
+        check(!mac.paste() && pastes == 0, "without permission it doesn't press Cmd + V")
+        may = true
+        check(mac.paste() && pastes == 1 && mac.canPaste, "with it, it does")
+        mac.setOn(false)
+        check(!press(Shortcut.Key.macWaiting.rawValue) && press(Shortcut.Key.waiting.rawValue), "switched off they are free for other apps, and the keyboards' stay")
+        mac.setOn(true)
+        check(press(Shortcut.Key.macWaiting.rawValue), "and back on they work again")
+        mac.setOn(false)
 
         // Alacritty's side.
         var heard: [String] = []

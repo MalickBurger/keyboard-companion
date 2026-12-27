@@ -4,7 +4,7 @@ import SwiftUI
 /// The parts of the app's one window.
 enum AppSection: String, CaseIterable, Identifiable {
     case keymap = "Keymap", practice = "Practice", clipboard = "Clipboard"
-    case heatmap = "Heatmap", fingers = "Fingers", timing = "Timing", rhythm = "Rhythm", duplicates = "Duplicates"
+    case heatmap = "Heatmap", fingers = "Fingers", timing = "Timing", rhythm = "Rhythm", duplicates = "Duplicates", habits = "Habits"
     case update = "Firmware", settings = "Settings"
     var id: String { rawValue }
 
@@ -18,17 +18,18 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .timing: "timer"
         case .rhythm: "chart.bar"
         case .duplicates: "arrow.triangle.branch"
+        case .habits: "checkmark.seal"
         case .update: "cpu"
         case .settings: "gearshape"
         }
     }
 
     /// Whether it shows totals from the keyboard, which are worth fetching when it opens.
-    var showsTotals: Bool { [.heatmap, .fingers, .timing, .rhythm, .duplicates].contains(self) }
+    var showsTotals: Bool { [.heatmap, .fingers, .timing, .rhythm, .duplicates, .habits].contains(self) }
 
     static let groups: [(title: String?, sections: [AppSection])] = [
         (nil, [.keymap, .practice, .clipboard]),
-        ("Your typing", [.heatmap, .fingers, .timing, .rhythm, .duplicates]),
+        ("Your typing", [.heatmap, .fingers, .timing, .rhythm, .duplicates, .habits]),
         ("Setup", [.update, .settings]),
     ]
 }
@@ -74,6 +75,7 @@ struct MainView: View {
         case .timing: TimingView(period: $period, source: $source, board: $board)
         case .rhythm: RhythmView(period: $period, source: $source, board: $board)
         case .duplicates: DuplicatesView(period: $period, source: $source, board: $board)
+        case .habits: HabitsView()
         case .update: UpdateView()
         case .settings: SettingsView()
         }

@@ -40,6 +40,17 @@ public enum Sample {
     }
 
     /// The keymap's modifier shortcuts and combos, with made-up counts.
+    /// Two questions as Claude asks them.
+    public static let asks = ClaudeAsks(Data(#"""
+    {"session_id": "sample", "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
+      {"question": "The importer copies each photo twice when the card is slow. How should I fix it?", "multiSelect": false, "options": [
+        {"label": "Wait for the copy to finish (Recommended)", "description": "One change in one place. A slow card then takes longer, but nothing is copied twice."},
+        {"label": "Compare the files afterwards", "description": "Keeps the speed, and needs a list of what was copied to compare with."},
+        {"label": "Leave it for now", "description": "I note it as a follow-up and go on with the rest."}]},
+      {"question": "Which of these should come with it?", "multiSelect": true, "options": [
+        {"label": "A test with a slow card"}, {"label": "A line in the change log"}, {"label": "Tidying the old copies"}]}]}}
+    """#.utf8))!
+
     public static var routes: [RouteUse] {
         let ctl: UInt8 = 0x11, sft: UInt8 = 0x22, alt: UInt8 = 0x44
         let shortcuts: [(UInt8, UInt16, UInt16, Int)] = [
@@ -71,10 +82,12 @@ public enum Sample {
         layers[2]![5] = 0x7E47  // delete line
         layers[2]![9] = 0x7E45  // replay
         layers[2]![10] = 0x7C53  // record
-        layers[1] = [no, lsft(0x25), 0x24, 0x25, 0x26, lsft(0x2E), no, no, no, no, no, no]
-            + [no, 0x37, 0x21, 0x22, 0x23, 0x2E, no, osm(ctl), osm(sft), osm(alt), no, no]
-            + [no, 0x36, 0x1E, 0x1F, 0x20, 0x2D, no, no, 0x36, 0x37, 0x38, no]
-            + [0x27, to(0), 0x2C, mt(gui, 0x28), lt(4, 0x72), 0x2A]
+        // The right hand keeps its letters on the number layer.
+        let through: [UInt16] = Array(repeating: trns, count: 5) + [no]
+        layers[1] = [no, lsft(0x25), 0x24, 0x25, 0x26, lsft(0x2E)] + through
+        layers[1]! += [no, 0x37, 0x21, 0x22, 0x23, 0x2E] + through
+        layers[1]! += [no, 0x36, 0x1E, 0x1F, 0x20, 0x2D] + through
+        layers[1]! += [0x27, to(0), 0x2C, mt(gui, 0x28), lt(4, 0x72), 0x2A]
         layers[3] = Array(repeating: no, count: 10) + [0x7C00, no] + Array(repeating: no, count: 24) + [no, to(0), no, no, no, no]
         layers[5] = [no, f(10), f(7), f(8), f(9), 0x701D, no, no, no, no, to(3), no]
             + [no, f(11), f(4), f(5), f(6), no, no, no, no, no, no, no]
@@ -116,12 +129,13 @@ public enum Sample {
 
     /// A second Mac, as if its totals had come through the keyboard: quieter, and up to yesterday.
     /// A week of made-up typing on both keyboards, here, on another Mac and without the app; less of it on the Toucan2.
-    public static func fill(piantor: CountsStore, toucan: CountsStore) {
+    @discardableResult public static func fill(piantor: CountsStore, toucan: CountsStore) -> HabitPlan {
         let work = CountsStore(url: nil)
         work.name = "Work"
         piantor.computerName = "MacBook Pro"
         fill(piantor, typed: 1, otherMac: work)
         fill(toucan, typed: 0.4, otherMac: CountsStore(url: nil, twin: work))
+        return addHabit(to: piantor)
     }
 
     private static func fill(_ store: CountsStore, typed: Double, otherMac: CountsStore) {
@@ -146,6 +160,24 @@ public enum Sample {
         store.add(extras)
         store.addAway(batch: 1, presses: [counts.map { UInt32($0 / 4) }], holds: [counts.map { _ in 0 }])
         addTyping(of: otherMac, to: store)
+    }
+
+    /// Two weeks of arrows that slowly make way for the keys that jump a word, taken up a few days ago.
+    private static func addHabit(to store: CountsStore, now: Date = Date()) -> HabitPlan {
+        let day = { (back: Int) in Calendar.current.date(byAdding: .day, value: -back, to: now) ?? now }
+        let nav = fullKeymap[2]
+        for (back, arrows) in [13: 74, 12: 91, 11: 66, 10: 83, 9: 79, 8: 58, 7: 88, 6: 96, 5: 104, 4: 92, 3: 71, 2: 62, 1: 44, 0: 30] {
+            var c = CollectedTotals(layers: 3, positions: nav.count)
+            for (at, code) in nav.enumerated() {
+                if [0x50, 0x4F].contains(code) { c.presses[2][at] = UInt16(arrows * (back > 6 ? 2 : 20)) }
+                if back < 5, [0x0450, 0x044F].contains(code) { c.presses[2][at] = UInt16(9 - back) }
+                if back > 6, code == 0x2C { c.presses[0][at] = 9000 }
+            }
+            store.add(c, on: day(back))
+        }
+        var plan = HabitPlan()
+        plan.start(.words, on: CountsStore.dayKey(day(4)))
+        return plan
     }
 
     public static func addOtherMac(to store: CountsStore, now: Date = Date()) {
