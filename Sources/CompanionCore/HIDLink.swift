@@ -39,6 +39,9 @@ public final class HIDLink {
     public var isConnected: Bool { !found.isEmpty }
     public var productName: String? { found.first.flatMap { IOHIDDeviceGetProperty($0, kIOHIDProductKey as CFString) as? String } }
 
+    /// Whether one of them is on the cable.
+    public var isWired: Bool { found.contains { IOHIDDeviceGetProperty($0, kIOHIDTransportKey as CFString) as? String == "USB" } }
+
     public func start() {
         let context = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, device in

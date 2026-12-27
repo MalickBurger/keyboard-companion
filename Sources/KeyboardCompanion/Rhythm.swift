@@ -7,6 +7,7 @@ struct RhythmView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
     @Binding var source: CountsStore.Source
+    @Binding var board: Keyboard?
     @State private var hoveredHour: String?
     @State private var hoveredDay: String?
 
@@ -14,14 +15,14 @@ struct RhythmView: View {
 
     var body: some View {
         let _ = model.totalsVersion
-        let source = model.source(source, watched: true)
-        let hourly = model.store.hourly(period, source: source)
+        let source = model.source(source, of: board, watched: true), store = model.totals(board)
+        let hourly = store.hourly(period, source: source)
         let perDay = hourly.presses.map { hourly.days > 0 ? $0 / hourly.days : 0 }
-        let days = model.store.daily(last: 14, source: source)
+        let days = store.daily(last: 14, source: source)
         let today = days.last
         let typed = days.dropLast().filter { $0.activeMinutes > 0 }.map(\.activeMinutes)
         Page(title: "Rhythm", note: "When you type, and for how long") {
-            SourcePicker(source: $source, watched: true)
+            SourcePicker(source: $source, board: $board, watched: true)
             PeriodPicker(period: $period)
         } content: {
             HStack(spacing: Theme.gap) {

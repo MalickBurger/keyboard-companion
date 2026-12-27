@@ -86,7 +86,28 @@ public struct TimingAdvice: Equatable, Sendable {
     }
 }
 
-/// Reads and writes timing.h, the per-key tapping terms the keymap compiles in.
+/// Reads and changes the Toucan2's timing.h: a line for each key, `#define TERM_A 150  // 7`, with its place behind.
+public enum ToucanTimingFile {
+    private static let line = #"(#define TERM_\w+\s+)(\d+)(\s*//\s*)(\d+)"#
+
+    /// position -> ms
+    public static func parse(_ text: String) -> [Int: Int] {
+        text.matches(of: try! Regex(line)).reduce(into: [:]) { terms, match in
+            let number = { (i: Int) in match.output[i].substring.flatMap { Int($0) } }
+            if let ms = number(2), let position = number(4) { terms[position] = ms }
+        }
+    }
+
+    /// The same file with these terms instead; keys without a line stay as they are.
+    public static func changed(_ text: String, _ terms: [Int: Int]) -> String {
+        text.replacing(try! Regex(line)) { match in
+            let part = { (i: Int) in String(match.output[i].substring ?? "") }
+            return part(1) + (Int(part(4)).flatMap { terms[$0] }.map(String.init) ?? part(2)) + part(3) + part(4)
+        }
+    }
+}
+
+/// Reads and writes timing.h, the per-key tapping terms the Piantor's keymap compiles in.
 public enum TimingFile {
     /// position -> ms, from lines like `{1, 1, 180}, \`.
     public static func parse(_ text: String, cols: Int) -> [Int: Int] {

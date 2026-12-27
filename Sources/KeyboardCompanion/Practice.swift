@@ -155,7 +155,7 @@ struct PracticeView: View {
             practice.begin(keymap: model.shownKeymap)
             focused = true
         }
-        .onChange(of: model.keymap) { practice.begin(keymap: model.shownKeymap) }
+        .onChange(of: model.shownKeymap) { practice.begin(keymap: model.shownKeymap) }
         .onChange(of: practice.choice) { focused = true }
         .confirmationDialog("Reset your practice scores?", isPresented: $confirmReset) {
             Button("Reset scores", role: .destructive) { practice.resetScores() }

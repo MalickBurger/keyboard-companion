@@ -75,7 +75,7 @@ struct SettingsView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     // Last, because it grows when it is switched on and would push the others down.
-                    DictationCard(dictation: model.dictation, keyboardKnows: model.isReady ? model.hasTalk : nil, restoresClipboard: model.clipboard.access == .allowed)
+                    DictationCard(dictation: model.dictation, keyboardKnows: model.isReady ? !model.lacks(\.hasTalk) : nil, restoresClipboard: model.clipboard.access == .allowed)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -83,15 +83,15 @@ struct SettingsView: View {
         .confirmationDialog("Erase collected totals?", isPresented: $confirmErase) {
             Button("Erase everything", role: .destructive) { model.eraseTotals() }
         } message: {
-            Text("This can't be undone. It erases the totals on this Mac and on the keyboard. Your other Macs keep what they have, and share their own typing again when the keyboard is next plugged in there.")
+            Text("This can't be undone. It erases the totals of both keyboards on this Mac, and on each keyboard when it is next connected. Your other Macs keep what they have, and share their own typing again when a keyboard is next used there.")
         }
     }
 
     /// The other Macs and how far their totals go, or why there are none.
     private var otherMacs: String {
         let _ = model.totalsVersion
-        if model.isReady, !model.sharesTotals { return "After the firmware update" }
-        let macs = model.store.macs.map { mac in mac.until.map { "\(mac.name), up to \(Words.shortDay($0))" } ?? mac.name }
+        if model.lacks(\.sharesTotals) { return "After the firmware update" }
+        let macs = model.bothTotals.macs.map { mac in mac.until.map { "\(mac.name), up to \(Words.shortDay($0))" } ?? mac.name }
         return macs.isEmpty ? "None yet" : macs.joined(separator: " · ")
     }
 }
@@ -103,12 +103,12 @@ private struct MacNameField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Name of this Mac", text: $text, prompt: Text(model.store.computerName))
+        TextField("Name of this Mac", text: $text, prompt: Text(model.computerName))
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
             .frame(width: 190)
             .focused($focused)
-            .onAppear { text = model.store.name }
+            .onAppear { text = model.macName }
             .onSubmit(save)
             .onChange(of: focused) { if !focused { save() } }
             .onDisappear(perform: save)
@@ -116,9 +116,9 @@ private struct MacNameField: View {
     }
 
     private func save() {
-        guard text != model.store.name else { return }
+        guard text != model.macName else { return }
         model.renameMac(text)
-        text = model.store.name
+        text = model.macName
     }
 }
 

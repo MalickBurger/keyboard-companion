@@ -8,19 +8,20 @@ struct DuplicatesView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
     @Binding var source: CountsStore.Source
+    @Binding var board: Keyboard?
 
     var body: some View {
         let _ = model.totalsVersion
-        let store = model.store
-        let source = model.source(source, watched: true)
+        let store = model.totals(board)
+        let source = model.source(source, of: board, watched: true)
         let since = store.countedSince(source)
         let found = symbols(source, since: since)
         let oneSided = found.duplicates.filter { symbol in symbol.favourite.map { $0.way.count == symbol.total } ?? false }.count
         Page(title: "Duplicates", note: since.map { "Symbols you can type in more than one way · compared since \(Words.shortDay($0))" } ?? "Symbols you can type in more than one way") {
-            SourcePicker(source: $source, watched: true)
+            SourcePicker(source: $source, board: $board, watched: true)
             PeriodPicker(period: $period)
         } content: {
-            if model.countsRoutes == false {
+            if model[board ?? .piantor].countsRoutes == false {
                 Notice(tone: .info, text: "Shortcuts are counted once the keyboard's firmware is updated. Until then their bars stay at 0.",
                        button: "Open Firmware") { model.section = .update }
             } else if store.routeList.isEmpty {
@@ -60,8 +61,8 @@ struct DuplicatesView: View {
     /// Every symbol with its ways. One whose key was moved is compared from that day, for all its
     /// ways; the others from the day shortcuts were first counted.
     private func symbols(_ source: CountsStore.Source, since: String?) -> (duplicates: [Routes.Symbol], single: [Routes.Symbol]) {
-        let store = model.store
-        let map = model.shownKeymap
+        let store = model.totals(board)
+        let map = model.keymap(of: board ?? .piantor), cols = model[board ?? .piantor].cols
         let changed = Dictionary(uniqueKeysWithValues: map.indices.map { ($0, store.restarted(layer: $0, .all)) })
         let starts = Routes.starts(keymap: map, changed: changed).mapValues { max($0, since ?? "") }
         let combos = model.shortcuts.combos
@@ -71,7 +72,7 @@ struct DuplicatesView: View {
             found[day] = Routes.symbols(
                 shortcuts: Routes.named(store.routeList, uses: uses, combos: combos),
                 triggers: Routes.triggers(store.routeList, uses: uses),
-                keymap: map, keys: model.shownKeys, cols: model.shownCols,
+                keymap: map, keys: Layout.keys(for: map, cols: cols), cols: cols,
                 presses: store.totals(period, holds: false, source: source, since: day, alongside: .shortcuts, byLabel: true),
                 holds: store.totals(period, holds: true, source: source, since: day, alongside: .shortcuts, byLabel: true))
         }

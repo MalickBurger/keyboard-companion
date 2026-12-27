@@ -270,6 +270,7 @@ struct MergedCap: View {
 /// Everything the keymap page, the layer popup and the PDF show, gathered once so they agree:
 /// the layers the keyboard reports, plus the combos and modifier shortcuts from keymap.c.
 struct KeymapContent {
+    let board: Keyboard
     let keymap: [[UInt16]]
     let keys: [PhysicalKey]
     let cols: Int
@@ -283,10 +284,11 @@ struct KeymapContent {
         (Layout.bothLayers.first, .bottomLeading), (Layout.mouseLayer, .bottomTrailing),
     ]
 
-    /// `inUse`: the keys of the keyboard being typed on, for what shows meanwhile, rather than the Piantor's.
-    @MainActor init(model: CompanionModel, inUse: Bool = false) {
-        keymap = inUse ? model.keymapInUse : model.shownKeymap
-        cols = model.shownCols
+    /// Of the keyboard in use unless another is named.
+    @MainActor init(model: CompanionModel, board: Keyboard? = nil) {
+        self.board = board ?? model.inUse
+        keymap = model.keymap(of: self.board)
+        cols = model[self.board].cols
         keys = Layout.keys(for: keymap, cols: cols)
         let found = model.shortcuts
         combos = found.combos

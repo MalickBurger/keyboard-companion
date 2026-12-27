@@ -1,9 +1,13 @@
 import Foundation
 
-/// The two keyboards the app knows, which can be connected at the same time. What shows is about the one
-/// used last; a paste goes to the one that asked for it.
-///
-/// The Toucan2 counts nothing for the app, so the totals and the Firmware page are the Piantor's only.
+/// The keyboards the app knows.
+public enum Keyboard: String, CaseIterable, Identifiable, Sendable {
+    case piantor = "Piantor", toucan = "Toucan2"
+    public var id: String { rawValue }
+}
+
+/// The links to both keyboards, which can be connected at the same time. What shows is about the one used last;
+/// a paste goes to the one that asked for it.
 public final class Keyboards {
     public let piantor: KeyboardSession
     public let toucan: KeyboardSession
@@ -19,7 +23,6 @@ public final class Keyboards {
         self.toucan = toucan
         asker = piantor
         used = piantor
-        toucan.counts = false
         toucan.helloEvery = 10  // it runs on a battery
         for keyboard in all {
             keyboard.used = { [unowned self, unowned keyboard] asks in
@@ -31,6 +34,7 @@ public final class Keyboards {
     }
 
     public var all: [KeyboardSession] { [piantor, toucan] }
+    public subscript(board: Keyboard) -> KeyboardSession { board == .piantor ? piantor : toucan }
 
     /// The keyboard in use: the last one that did something, as long as it is connected.
     public var current: KeyboardSession {
@@ -39,6 +43,7 @@ public final class Keyboards {
     }
 
     public func heartbeat() { all.forEach { $0.heartbeat() } }
+    public func collectCounts() { all.forEach { $0.collectCounts() } }
 
     /// What the app does for them, told with the next hello.
     public func offer(picker: Bool, talk: Bool, pastes: Bool) {

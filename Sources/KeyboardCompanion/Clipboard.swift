@@ -781,13 +781,13 @@ struct ClipboardView: View {
             } else if clipboard.isOn, downloads.isOn, downloads.isDenied {
                 Notice(tone: .warning, text: "macOS doesn't let this app look in your Downloads folder. Under “Files & Folders”, switch Downloads on for Keyboard Companion.",
                        button: "Open System Settings") { NewestDownload.openPrivacySettings() }
-            } else if clipboard.isOn, model.isReady, !model.hasPicker {
+            } else if clipboard.isOn, model.lacks(\.hasPicker) {
                 Notice(tone: .info, text: "Copies are being kept. The keyboard needs its new firmware before it can show them.", button: "Firmware") { model.section = .update }
-            } else if clipboard.isOn, model.isReady, !model.hasSearch {
+            } else if clipboard.isOn, model.lacks(\.hasSearch) {
                 Notice(tone: .info, text: "The keyboard needs its new firmware before Num can open the search.", button: "Firmware") { model.section = .update }
-            } else if clipboard.isOn, model.isReady, !model.hasPictures {
+            } else if clipboard.isOn, model.lacks(\.hasPictures) {
                 Notice(tone: .info, text: "The keyboard needs its new firmware for \(grab ?? "screenshots") and for pasting pictures and files into a terminal.", button: "Firmware") { model.section = .update }
-            } else if let grab, model.isReady, model.hasPictures, !shortcutIsSet {
+            } else if let grab, model.isReady, !model.lacks(\.hasPictures), !shortcutIsSet {
                 Notice(tone: .warning, text: "\(grab) presses ⌃⇧⌘4, which takes no screenshot on this Mac. Under Keyboard Shortcuts, Screenshots, set “Copy picture of selected area to the clipboard” to ⌃⇧⌘4.",
                        button: "Open System Settings") { ScreenshotShortcut.openSettings() }
             }

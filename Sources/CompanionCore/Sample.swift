@@ -115,9 +115,46 @@ public enum Sample {
     }
 
     /// A second Mac, as if its totals had come through the keyboard: quieter, and up to yesterday.
+    /// A week of made-up typing on both keyboards, here, on another Mac and without the app; less of it on the Toucan2.
+    public static func fill(piantor: CountsStore, toucan: CountsStore) {
+        let work = CountsStore(url: nil)
+        work.name = "Work"
+        piantor.computerName = "MacBook Pro"
+        fill(piantor, typed: 1, otherMac: work)
+        fill(toucan, typed: 0.4, otherMac: CountsStore(url: nil, twin: work))
+    }
+
+    private static func fill(_ store: CountsStore, typed: Double, otherMac: CountsStore) {
+        // Two symbols that swapped places, so the heatmap's note about changed keys shows.
+        var before = fullKeymap
+        before[Layout.symbolLayer].swapAt(13, 14)
+        store.note(keymap: before, cols: cols)
+        store.note(keymap: fullKeymap, cols: cols)
+        let counts = (presses[0] ?? []).map { Int(Double($0) * typed) }
+        // Smaller totals on the Nav and Sym layers, so the layer picker has something to show.
+        let layers = (0..<6).map { layer in counts.map { UInt16(layer == 0 ? $0 : layer == 2 ? $0 / 9 : layer == 4 ? $0 / 6 : 0) } }
+        var typing = CollectedTotals(layers: 0, positions: 0)
+        typing.presses = layers
+        typing.holds = layers.map { $0.map { _ in 0 } }
+        typing.thenBackspace = layers.map(mistakes)
+        typing.countsMistakes = true
+        store.add(typing)
+        addTypingDay(to: store)
+        var extras = CollectedTotals(layers: 0, positions: 0)
+        extras.routes = routes
+        extras.sameFinger = sameFinger
+        store.add(extras)
+        store.addAway(batch: 1, presses: [counts.map { UInt32($0 / 4) }], holds: [counts.map { _ in 0 }])
+        addTyping(of: otherMac, to: store)
+    }
+
     public static func addOtherMac(to store: CountsStore, now: Date = Date()) {
         let work = CountsStore(url: nil)
         work.name = "Work"
+        addTyping(of: work, to: store, now: now)
+    }
+
+    private static func addTyping(of work: CountsStore, to store: CountsStore, now: Date = Date()) {
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
         work.note(keymap: fullKeymap, cols: cols, on: yesterday)
         addTypingDay(to: work, now: yesterday)

@@ -47,7 +47,7 @@ public final class Notebook {
     /// Totals from another Mac arrived.
     public var changed: () -> Void = {}
 
-    /// How far back this Mac puts its days in the notebook.
+    /// How far back this Mac puts its days in the notebook. In a small one the oldest make room for newer ones.
     static let days = 62
     /// How long a page stays as it is before a newer version takes its place.
     static let rewriteAfter: TimeInterval = 10 * 60
@@ -119,7 +119,7 @@ public final class Notebook {
         switch (step, message) {
         case let (.listing, .notebookList(_, next, found)):
             pages.merge(found) { $1 }
-            if next < Wire.notebookPages {
+            if next < session.notebookPages {
                 session.askNotebook(Wire.notebookList(from: next))
             } else {
                 self.next()
@@ -143,8 +143,8 @@ public final class Notebook {
             pages[page] = nil
             forget(Array(left.dropFirst()), all: all)
         case let (.writing(page, _), .notebookFilled(at)):
-            let done = at + Wire.perFill
-            session.askNotebook(done < data.count ? Wire.notebookFill(at: done, data.dropFirst(done)) : Wire.notebookSave(page: page))
+            let done = at + session.perFill
+            session.askNotebook(done < data.count ? Wire.notebookFill(at: done, data.dropFirst(done).prefix(session.perFill)) : Wire.notebookSave(page: page))
         case let (.writing(page, name), .notebookSave(_, ok)):
             // Refused: it may have been stored already, when the first answer got lost. Look again.
             if ok { step = .waiting(page, name) } else { step = .closed }
@@ -197,7 +197,7 @@ public final class Notebook {
             step = .writing(page, name)
             data = packed
             pages[page] = nil
-            session.askNotebook(Wire.notebookFill(at: 0, packed))
+            session.askNotebook(Wire.notebookFill(at: 0, packed.prefix(session.perFill)))
             return
         }
         rest()
@@ -208,7 +208,7 @@ public final class Notebook {
     /// version goes last, or the other Macs would take an earlier one for it.
     private func place(for name: PageName, newest: [Int: PageName]) -> Int? {
         let today = PageName.number(CountsStore.dayKey(now)) ?? 0
-        let free = (0..<Wire.notebookPages).filter { page in
+        let free = (0..<session.notebookPages).filter { page in
             guard let name = newest[page] else { return true }
             return name.day != 0 && name.day <= today - Self.days
                 && !pages.contains { $0.key != page && $0.value.mac == name.mac && $0.value.day == name.day }

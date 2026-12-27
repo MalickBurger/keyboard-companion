@@ -1,6 +1,47 @@
 import CryptoKit
 import Foundation
 
+/// The disk that a board shows while it waits for new firmware.
+public struct FlashDrive: Sendable {
+    /// What its name in Finder begins with, and what the file on it says that it is.
+    public let name: String
+    let says: String
+    let volumes: URL
+
+    public init(name: String, says: String, volumes: URL = URL(fileURLWithPath: "/Volumes")) {
+        self.name = name
+        self.says = says
+        self.volumes = volumes
+    }
+
+    /// Where it is; nil while there is none. Only disks of that name are looked at.
+    public var url: URL? {
+        ((try? FileManager.default.contentsOfDirectory(atPath: volumes.path)) ?? []).filter { $0.hasPrefix(name) }.map(volumes.appendingPathComponent).first {
+            (try? String(contentsOf: $0.appendingPathComponent("INFO_UF2.TXT"), encoding: .utf8))?.contains(says) ?? false
+        }
+    }
+    public var isMounted: Bool { url != nil }
+
+    public func wait(seconds: Double) async throws {
+        try await Firmware.waitUntil(seconds: seconds) { isMounted }
+        if !isMounted { throw Firmware.Failure.driveNeverAppeared(name) }
+    }
+
+    /// Copies the firmware onto it; the board restarts with it once the copy ends.
+    public func copy(_ firmware: URL) async throws {
+        guard let url else { throw Firmware.Failure.driveNeverAppeared(name) }
+        do {
+            // Plain bytes only: no Finder metadata files on the keyboard's drive.
+            try Data(contentsOf: firmware).write(to: url.appendingPathComponent(firmware.lastPathComponent))
+        } catch {
+            // The drive often vanishes as the last block lands, which can surface as an error.
+            if isMounted { throw Firmware.Failure.copyFailed(error.localizedDescription) }
+        }
+        try await Firmware.waitUntil(seconds: 20) { !isMounted }
+        if isMounted { throw Firmware.Failure.driveStayed }
+    }
+}
+
 /// Builds the "daily" keymap's firmware with the qmk tool and copies it onto the keyboard's
 /// flashing drive (the RP2040's "RPI-RP2" disk). The steps are separate so the app can show
 /// each one and the command-line tool can try the build alone.
@@ -8,14 +49,14 @@ public enum Firmware {
     public static let keyboard = "beekeeb/piantor_pro"
     public static let keymap = "daily"
     public static let fileName = "beekeeb_piantor_pro_\(keymap).uf2"
-    public static let drive = URL(fileURLWithPath: "/Volumes/RPI-RP2")
+    public static let drive = FlashDrive(name: "RPI-RP2", says: "RPI-RP2")
 
     public enum Failure: Error, Equatable, CustomStringConvertible {
         case noQMK
         case buildFailed(String)
         case noFirmwareFile
-        case otherDrive
-        case driveNeverAppeared
+        case otherDrive(String)
+        case driveNeverAppeared(String)
         case copyFailed(String)
         case driveStayed
 
@@ -24,8 +65,8 @@ public enum Firmware {
             case .noQMK: "The qmk tool wasn't found (looked in /opt/homebrew/bin, /usr/local/bin and ~/.local/bin)."
             case let .buildFailed(tail): "The firmware didn't build:\n\(tail)"
             case .noFirmwareFile: "The build finished but left no new \(fileName)."
-            case .otherDrive: "Another board's flashing drive (RPI-RP2) is connected while the keyboard is running, and the firmware could end up on that board. Unplug it, then try again."
-            case .driveNeverAppeared: "The keyboard's flashing drive (RPI-RP2) didn't appear."
+            case let .otherDrive(name): "Another board's flashing drive (\(name)) is connected while the keyboard is running, and the firmware could end up on that board. Unplug it, then try again."
+            case let .driveNeverAppeared(name): "The keyboard's flashing drive (\(name)) didn't appear."
             case let .copyFailed(why): "Copying onto the keyboard failed: \(why)"
             case .driveStayed: "The flashing drive is still there after copying; the keyboard may not have accepted the file."
             }
@@ -94,31 +135,6 @@ public enum Firmware {
         let name = "obj_\(keyboard.replacingOccurrences(of: "/", with: "_"))_\(keymap)"
         let folder = URL(fileURLWithPath: home).appendingPathComponent(".build").appendingPathComponent(name)
         return FileManager.default.fileExists(atPath: folder.path) ? folder : nil
-    }
-
-    /// Whether the RP2040 flashing drive is mounted (checked by its info file, not just its name).
-    public static var driveIsMounted: Bool {
-        let info = drive.appendingPathComponent("INFO_UF2.TXT")
-        return (try? String(contentsOf: info, encoding: .utf8))?.contains("RPI-RP2") ?? false
-    }
-
-    public static func waitForDrive(seconds: Double) async throws {
-        try await waitUntil(seconds: seconds) { driveIsMounted }
-        if !driveIsMounted { throw Failure.driveNeverAppeared }
-    }
-
-    /// Copies the firmware onto the drive; the keyboard restarts with it once the copy ends.
-    public static func copy(_ firmware: URL) async throws {
-        do {
-            // Plain bytes only: no Finder metadata files on the keyboard's drive.
-            let data = try Data(contentsOf: firmware)
-            try data.write(to: drive.appendingPathComponent(fileName))
-        } catch {
-            // The drive often vanishes as the last block lands, which can surface as an error.
-            if driveIsMounted { throw Failure.copyFailed(error.localizedDescription) }
-        }
-        try await waitUntil(seconds: 20) { !driveIsMounted }
-        if driveIsMounted { throw Failure.driveStayed }
     }
 
     static func waitUntil(seconds: Double, _ done: @escaping () -> Bool) async throws {

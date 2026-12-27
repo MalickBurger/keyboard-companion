@@ -71,8 +71,14 @@ enum WindowTest {
         check(content.answers(to: "previous app").map(\.steps) == ["Press F + J together"], "searching for the previous app says to press F and J")
         check(content.answers(to: "claude").map(\.steps) == ["Press D + K together"], "and for Claude to press D and K")
 
+        let presses = { (board: Keyboard?) in model.totals(board).totals(.week, holds: false, source: .all).values.joined().reduce(0, +) }
+        check(presses(.piantor) > presses(.toucan) && presses(.toucan) > 0 && presses(nil) == presses(.piantor) + presses(.toucan), "the stats are about one keyboard or both together")
+        check(model.source(.away, of: .toucan) == .away && model.source(.away, of: .toucan, watched: true) == .all, "what a page doesn't have falls back to all Macs")
+        check(model.isReady && !model.lacks(\.hasPicker) && model.inUse == .piantor, "both keyboards are known")
+
         let updated = FirmwareUpdater(preview: .done("It is on the keyboard."))
-        check(updated.shown(.same) == updated.step && updated.shown(.different) == .idle, "Firmware says Updated only until the keymap changes again")
+        check(updated.shown(.piantor, .same) == .done("It is on the keyboard.") && updated.shown(.piantor, .different) == .idle, "Firmware says Updated only until the keymap changes again")
+        check(updated.shown(.toucan, .same) == .idle, "and only for the keyboard it was about")
 
         click(90, rows.first { $0.0 == .practice }!.1)
         spin(0.4)

@@ -8,6 +8,7 @@ struct FingersView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
     @Binding var source: CountsStore.Source
+    @Binding var board: Keyboard?
     @State private var measure = Measure.presses
     @State private var hovered: String?
 
@@ -22,14 +23,14 @@ struct FingersView: View {
 
     var body: some View {
         let _ = model.totalsVersion
-        let source = model.source(source)
-        let load = FingerLoad(totals: model.store.totals(period, holds: false, source: source), cols: model.shownCols)
-        let twice = SameFinger(counts: model.store.sameFinger(period, source: source))
+        let source = model.source(source, of: board), store = model.totals(board), cols = model[board ?? .piantor].cols
+        let load = FingerLoad(totals: store.totals(period, holds: false, source: source), cols: cols)
+        let twice = SameFinger(counts: store.sameFinger(period, source: source))
         // Same-finger presses are only counted while the app is there, from the day the keyboard began to.
-        let counted = FingerLoad(totals: model.store.totals(period, holds: false, source: source, alongside: .shortcuts), cols: model.shownCols)
+        let counted = FingerLoad(totals: store.totals(period, holds: false, source: source, alongside: .shortcuts), cols: cols)
         let left = load.total > 0 ? Double(load.left) / Double(load.total) : 0
         Page(title: "Fingers", note: "How the work is shared between your hands, all layers together") {
-            SourcePicker(source: $source)
+            SourcePicker(source: $source, board: $board)
             PeriodPicker(period: $period)
         } content: {
             HStack(spacing: Theme.gap) {
@@ -40,12 +41,12 @@ struct FingersView: View {
                 StatTile(title: "Finger travel", value: load.total == 0 ? "–" : "≈ " + FingerLoad.distance(load.totalTravel),
                          detail: load.total == 0 ? " " : "about \(Int((load.totalTravel / Double(load.total)).rounded())) mm a press")
                 StatTile(title: "Same finger twice", value: twice.total == 0 || counted.total == 0 ? "–" : String(format: "%.1f%%", 100 * twice.rate(presses: counted.total)),
-                         detail: model.countsRoutes == false ? "needs the firmware update" : twice.total == 0 ? "nothing counted yet" : "of presses")
+                         detail: model[board ?? .piantor].countsRoutes == false ? "needs the firmware update" : twice.total == 0 ? "nothing counted yet" : "of presses")
             }
             HStack(alignment: .top, spacing: Theme.gap) {
                 Card(title: measure == .presses ? "Share of presses" : "Travel in metres",
                      info: measure == .presses ? "Which finger presses a key follows the columns: the index fingers also take the inner column."
-                        : "An estimate from the keyboard's real switch positions (beekeeb's published Piantor board). The order of presses isn't kept, so each one counts as a trip from the finger's resting key and back. Rolls along a row make the real distance shorter.") {
+                        : "An estimate from the keyboard's real switch positions (beekeeb's published Piantor board, which stands in for the Toucan2 as well). The order of presses isn't kept, so each one counts as a trip from the finger's resting key and back. Rolls along a row make the real distance shorter.") {
                     Segmented(selection: $measure).frame(width: 170)
                 } content: {
                     chart(value: { measure == .presses ? 100 * load.share($0) : load.travel[$0, default: 0] / 1000 },

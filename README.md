@@ -28,7 +28,7 @@ To update, quit the app, run `git pull` and do the same again. To remove it, qui
 
 ## What it does on your Mac
 
-- It talks to the Piantor over USB, to the Toucan2 over USB or Bluetooth, and sends nothing over the internet, except a picture or file you paste into a terminal that is connected to another machine by ssh or mosh: that goes to that machine over ssh. A switch on the Clipboard page turns this off. For dictation, macOS may download Apple's speech files for your language.
+- It talks to the Piantor over USB, to the Toucan2 over USB or Bluetooth, and sends nothing over the internet, except a picture or file you paste into a terminal that is connected to another machine by ssh or mosh: that goes to that machine over ssh. A switch on the Clipboard page turns this off. Updating the Toucan2 fetches its firmware from GitHub. For dictation, macOS may download Apple's speech files for your language.
 - It counts how often each key is pressed, never what was typed or in what order. The keyboard carries these totals to your other Macs that have the app. They aren't encrypted on the keyboard.
 - With a few lines in Alacritty's settings, which the Clipboard page shows, Cmd + O opens a file or a localhost page from the machine you are connected to. That also goes over ssh, and only when you pick one.
 - Enter with G tapped twice puts a picture of the window in front on the clipboard. macOS asks to allow Screen Recording the first time you do that; without it the rest works as before.
@@ -37,5 +37,5 @@ To update, quit the app, run `git pull` and do the same again. To remove it, qui
 - A key in the clipboard popup can paste the newest file in Downloads. That is off until you switch it on, and macOS then asks to allow the folder.
 - With Claude's Mac app installed, it reads the times, states and titles of its conversations from the files that app keeps, to show how many wait for you. It never reads what was said.
 - Dictation is off until you switch it on. Apple's speech engine on the Mac does the listening. Neither the sound nor the words are saved.
-- The Firmware page runs the `qmk` tool, only when you press its button. It does nothing on a Mac without my keymap.
+- The Firmware page runs the `qmk` tool for the Piantor and GitHub's `gh` for the Toucan2, only when you press its button. It does nothing on a Mac without my keymap.
 - The app has no Apple developer certificate. Some companies block such apps, so ask before you use it on a work Mac.

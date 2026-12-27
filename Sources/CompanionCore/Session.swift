@@ -75,7 +75,12 @@ public final class KeyboardSession {
     public private(set) var hasNotebook = false
     /// Whether the firmware has Enter + G, and leaves a paste to the app when told to.
     public private(set) var hasPictures = false
-    /// Counts the connections, so that a replugged keyboard isn't taken for the one before.
+    /// How many pages its notebook has, and how much of one fits in a report.
+    public private(set) var notebookPages = 256
+    var perFill: Int { Wire.perFill(numbered: number != 0) }
+    private var countsAtOnce = false
+    /// Counts the connections, so that a keyboard that was plugged into another Mac meanwhile, or used on it over
+    /// Bluetooth, isn't taken to be as it was before.
     public private(set) var connection = 0
     /// Whether the app keeps a clipboard history; the keyboard is told with every hello.
     public var offersPicker = false
@@ -84,8 +89,6 @@ public final class KeyboardSession {
     /// Whether the app wants to do the next paste itself; told the same way.
     public var takesPaste = false
 
-    /// Whether the keyboard keeps totals for the app; it isn't asked for any if not.
-    public var counts = true
     /// How often to say hello, in seconds: at every heartbeat, or less often to spare a battery.
     public var helloEvery: TimeInterval = 0
 
@@ -143,7 +146,7 @@ public final class KeyboardSession {
     }
     var awayChunks: Int { positions == 0 ? 0 : (positions + Wire.awayPerChunk - 1) / Wire.awayPerChunk }
     /// Requests that are part of a collection: each must be answered, or given up on, before it is done.
-    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger].map(\.rawValue))
+    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger, .collect].map(\.rawValue))
     private static let extras = Set([Wire.Command.routes, .sameFinger].map(\.rawValue))
     /// Requests that change nothing on the keyboard if repeated, so a lost one is sent again.
     private static let retried = Set([Wire.Command.keymap, .awaySummary, .awayCounts, .awayClear,
@@ -192,6 +195,8 @@ public final class KeyboardSession {
         hasTalk = false
         hasNotebook = false
         hasPictures = false
+        countsAtOnce = false
+        collection = CollectedTotals(layers: 0, positions: 0)
         keymapWanted = []
         awayWanted = []
         countRepliesLeft = 0
@@ -223,7 +228,14 @@ public final class KeyboardSession {
 
     /// Asks for the press totals; `collected` is called once all replies are in.
     public func collectCounts() {
-        guard counts, state == .ready, !isCollecting else { return }
+        guard state == .ready, !isCollecting else { return }
+        if countsAtOnce {
+            // One request, for the battery's sake. What arrives after the time is up counts the next time.
+            countRepliesLeft = 1
+            enqueue(Wire.collect())
+            checkAway()
+            return
+        }
         let layers = min(layerCount, Wire.countedLayers)
         collection = CollectedTotals(layers: layers, positions: positions)
         var requests: [[UInt8]] = []
@@ -249,7 +261,7 @@ public final class KeyboardSession {
     /// Asks whether the keyboard holds away totals; they are fetched, handed to `awayCollected`
     /// and then cleared on the keyboard.
     public func checkAway() {
-        guard counts, state == .ready, awayWanted.isEmpty,
+        guard state == .ready, awayWanted.isEmpty,
               inFlight?[1] != Wire.Command.awaySummary.rawValue,
               !queue.contains(where: { $0[1] == Wire.Command.awaySummary.rawValue }) else { return }
         enqueue(Wire.awaySummary())
@@ -257,16 +269,17 @@ public final class KeyboardSession {
 
     private func becameReady() {
         state = .ready
+        if countsAtOnce { collection = CollectedTotals(layers: layerCount, positions: positions) }
         changed()
         begun()
         checkAway()
     }
 
-    /// Restarts the keyboard into its flashing drive (it disconnects straight after).
+    /// Restarts the keyboard into its flashing drive (it disconnects straight after), or its other half.
     @discardableResult
-    public func restartIntoFlashing() -> Bool {
+    public func restartIntoFlashing(otherHalf: Bool = false) -> Bool {
         guard state == .ready else { return false }
-        enqueue(Wire.boot())
+        enqueue(Wire.boot(otherHalf: otherHalf))
         return true
     }
 
@@ -359,34 +372,39 @@ public final class KeyboardSession {
         let answered = inFlight.flatMap { Self.answers(report, $0) ? $0 : nil }
         if answered != nil { inFlight = nil }
         switch message {
-        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk, notebook, pictures, number):
-            guard version == Wire.protocolVersion else {
-                state = .outdated(version)
+        case let .hello(said):
+            guard said.version == Wire.protocolVersion else {
+                state = .outdated(said.version)
                 changed()
                 break
             }
-            topLayer = top
-            layerState = layers2
-            capsWord = caps
-            self.recording = recording
-            self.build = build
-            hasPicker = picker
-            hasSearch = search
-            hasTalk = talk
-            hasNotebook = notebook
-            hasPictures = pictures
-            if number != self.number {
+            topLayer = said.topLayer
+            layerState = said.state
+            capsWord = said.caps
+            recording = said.recording
+            build = said.build
+            hasPicker = said.picker
+            hasSearch = said.search
+            hasTalk = said.talk
+            hasNotebook = said.notebook
+            notebookPages = said.pages
+            hasPictures = said.pictures
+            countsAtOnce = said.countsAtOnce
+            if said.number != number {
                 // It only listens to reports with its number on, so say hello again with this one.
-                self.number = number
+                number = said.number
                 if number != 0 { queue.insert(hello, at: 0) }
-                if state == .ready { begun() }
+                if state == .ready {
+                    connection += 1
+                    begun()
+                }
             }
             if state != .ready && keymapWanted.isEmpty {
-                layerCount = layers
-                self.rows = rows
-                self.cols = cols
-                keymap = Array(repeating: Array(repeating: 0, count: rows * cols), count: layers)
-                for layer in 0..<layers {
+                layerCount = said.layers
+                rows = said.rows
+                cols = said.cols
+                keymap = Array(repeating: Array(repeating: 0, count: rows * cols), count: layerCount)
+                for layer in 0..<layerCount {
                     for chunk in 0..<chunks {
                         let request = Wire.keymap(layer: layer, chunk: chunk)
                         queue.append(request)
@@ -404,6 +422,26 @@ public final class KeyboardSession {
             }
             keymapWanted.remove(Wire.keymap(layer: layer, chunk: chunk))
             if keymapWanted.isEmpty, state == .connecting { becameReady() }
+        case let .counts(layer, chunk, kind, counts) where countsAtOnce:
+            guard layer < collection.presses.count else { break }
+            let kinds: [WritableKeyPath<CollectedTotals, [[UInt16]]>] = [\.presses, \.holds, \.heldThenBackspace, \.heldAlone, \.thenBackspace]
+            if kind < kinds.count { Self.add(counts, at: chunk * Wire.perChunk, to: &collection[keyPath: kinds[kind]][layer]) }
+        case let .timing(position, term, bands) where countsAtOnce:
+            guard position < positions else { break }
+            Self.add(bands, at: 0, to: &collection.tapBands[position, default: Array(repeating: 0, count: Wire.timingBands)])
+            collection.terms[position] = term
+        case let .routes(_, total, entries) where countsAtOnce:
+            for entry in entries {
+                if let at = collection.routes.firstIndex(where: { $0.id == entry.id }) { collection.routes[at].count += entry.count } else { collection.routes.append(entry) }
+            }
+            collection.routesInAll = total
+        case let .sameFinger(chunk, counts) where countsAtOnce:
+            if collection.sameFinger.isEmpty { collection.sameFinger = Array(repeating: 0, count: Wire.fingerCounts) }
+            Self.add(counts, at: chunk * Wire.perChunk, to: &collection.sameFinger)
+        case .collected:
+            countsMistakes = true
+            countsRoutes = true
+            if answered != nil { countReplied() }
         case let .counts(layer, chunk, kind, counts):
             if kind == 4 {
                 // Firmware from before mistakes were counted answers with nothing.
@@ -488,12 +526,24 @@ public final class KeyboardSession {
         case .awayCleared, .boot, .setLayer, .layers, .caps, .recording, .picker, .pickerKey, .search, .talk, .pasted:
             break
         }
+        // It is still at it, so its time isn't up.
+        if inFlight?[1] == Wire.Command.collect.rawValue, Self.counted.contains(report[1]) { sentAt = Date() }
         pump()
+    }
+
+    private static func add(_ counts: [UInt16], at start: Int, to total: inout [UInt16]) {
+        for (i, n) in counts.enumerated() where start + i < total.count { total[start + i] = UInt16(clamping: Int(total[start + i]) + Int(n)) }
     }
 
     private func countReplied() {
         guard countRepliesLeft > 0 else { return }
         countRepliesLeft -= 1
-        if countRepliesLeft == 0 { collected(collection) }
+        guard countRepliesLeft == 0 else { return }
+        var all = collection
+        if countsAtOnce {
+            all.countsMistakes = countsMistakes == true
+            collection = CollectedTotals(layers: layerCount, positions: positions)
+        }
+        collected(all)
     }
 }

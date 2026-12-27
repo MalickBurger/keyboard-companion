@@ -1,7 +1,7 @@
 import Foundation
 
-/// Per-day press totals for each key position and layer. Only totals are kept: no order, no
-/// times, so nothing typed can be read back from them.
+/// Per-day press totals for each key position and layer, of one keyboard or of both together. Only totals are
+/// kept: no order, no times, so nothing typed can be read back from them.
 public final class CountsStore {
     public enum Period: String, CaseIterable, Identifiable, Sendable {
         case today = "Today", week = "Last 7 days", all = "All time"
@@ -119,20 +119,35 @@ public final class CountsStore {
 
     public let url: URL?
     private var file = File()
+    private var trouble: String?
     /// Something the user should know about the totals file; nil when all is well.
-    public private(set) var problem: String?
+    public var problem: String? { trouble ?? both.lazy.compactMap(\.problem).first }
     /// Set when the file is there but can't be used or moved: it is then never written over.
     private var readOnly = false
 
     static let fileVersion = 1
     private var backup: URL? { url?.deletingPathExtension().appendingPathExtension("backup.json") }
 
-    public init(url: URL?) {
+    /// The totals of the other keyboard, which has the number and name that this Mac goes by on both.
+    private let twin: CountsStore?
+    /// The totals this one adds up, when it is of both keyboards; it has none of its own.
+    private let both: [CountsStore]
+
+    /// The totals of these keyboards added up. Nothing can be added to them.
+    public init(together both: [CountsStore]) {
+        url = nil
+        twin = nil
+        self.both = both
+    }
+
+    public init(url: URL?, twin: CountsStore? = nil) {
         self.url = url
+        self.twin = twin
+        both = []
         guard let url, FileManager.default.fileExists(atPath: url.path) else { return }
         guard let data = try? Data(contentsOf: url) else {
             readOnly = true
-            problem = "The totals file can't be opened, so nothing new is being saved."
+            trouble = "The totals file can't be opened, so nothing new is being saved."
             return
         }
         let decode = { (data: Data) in try? JSONDecoder().decode(File.self, from: data) }
@@ -140,7 +155,7 @@ public final class CountsStore {
             file = saved
             guard saved.version > Self.fileVersion else { return }
             readOnly = true
-            problem = "The totals were saved by a newer version of this app, so nothing new is being saved."
+            trouble = "The totals were saved by a newer version of this app, so nothing new is being saved."
             return
         }
         // Damaged: keep it, and carry on from the copy made the day before.
@@ -149,14 +164,14 @@ public final class CountsStore {
             try FileManager.default.moveItem(at: url, to: aside)
         } catch {
             readOnly = true
-            problem = "The totals file is damaged and can't be moved, so nothing new is being saved."
+            trouble = "The totals file is damaged and can't be moved, so nothing new is being saved."
             return
         }
         if let backup, let data = try? Data(contentsOf: backup), let saved = decode(data) {
             file = saved
-            problem = "The totals file was damaged, so an earlier copy is in use. The damaged one is kept as \(aside.lastPathComponent)."
+            trouble = "The totals file was damaged, so an earlier copy is in use. The damaged one is kept as \(aside.lastPathComponent)."
         } else {
-            problem = "The totals file was damaged, so counting started again. The damaged one is kept as \(aside.lastPathComponent)."
+            trouble = "The totals file was damaged, so counting started again. The damaged one is kept as \(aside.lastPathComponent)."
         }
     }
 
@@ -336,7 +351,7 @@ public final class CountsStore {
         }
     }
 
-    public var hasAway: Bool { !(file.away ?? [:]).isEmpty || others.values.contains { !$0.away.isEmpty } }
+    public var hasAway: Bool { !(file.away ?? [:]).isEmpty || others.values.contains { !$0.away.isEmpty } || both.contains(where: \.hasAway) }
 
     // MARK: Your Macs
 
@@ -347,7 +362,7 @@ public final class CountsStore {
 
     /// The name the other Macs show for this one.
     public var name: String {
-        get { file.name ?? computerName }
+        get { twin?.name ?? file.name ?? computerName }
         set {
             let name = String(newValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
             file.name = name.isEmpty || name == computerName ? nil : name
@@ -366,16 +381,25 @@ public final class CountsStore {
     /// The other Macs by name. Two with the same name are told apart by a number.
     public var macs: [Mac] {
         var used: [String: Int] = [:]
-        return others.compactMap { key, other in UInt32(key).map { ($0, other) } }.sorted { $0.0 < $1.0 }.map { id, other in
-            let name = other.title?.name ?? "Another Mac"
+        // One that is known from both keyboards is one Mac, up to the later of the two days.
+        let known = ([self] + both).reduce(into: [UInt32: (name: String?, until: String?)]()) { known, store in
+            for (key, other) in store.others {
+                guard let id = UInt32(key) else { continue }
+                let until = Set(other.days.keys).union(other.away.keys).max()
+                known[id] = (known[id]?.name ?? other.title?.name, [known[id]?.until, until].compactMap { $0 }.max())
+            }
+        }
+        return known.sorted { $0.key < $1.key }.map { id, other in
+            let name = other.name ?? "Another Mac"
             used[name, default: 0] += 1
-            return Mac(id: id, name: used[name] == 1 ? name : "\(name) \(used[name]!)", until: Set(other.days.keys).union(other.away.keys).max())
+            return Mac(id: id, name: used[name] == 1 ? name : "\(name) \(used[name]!)", until: other.until)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// The number this Mac goes by: made up once and kept with the totals, whatever its name. Nil
     /// when the totals can't be saved, or the next start would make up another.
-    var mac: UInt32? {
+    public var mac: UInt32? {
+        if let twin { return readOnly ? nil : twin.mac }
         if file.mac == nil {
             file.mac = UInt32.random(in: 1...UInt32.max)
             guard save() else {
@@ -396,10 +420,13 @@ public final class CountsStore {
         })
     }
 
+    /// That number, as far as there is one yet.
+    private var ownNumber: UInt32? { twin?.file.mac ?? file.mac }
+
     /// Whether a page on the keyboard has something that isn't here yet. Of this Mac's own days
     /// that is so when the totals file went back to an earlier copy.
     func wants(_ page: PageName) -> Bool {
-        if page.mac == file.mac {
+        if page.mac == ownNumber {
             let day = PageName.key(page.day)
             return page.day != 0 && page.version > Self.version(file.days[day], file.away?[day])
         }
@@ -409,7 +436,7 @@ public final class CountsStore {
     /// Takes over a page from the keyboard. False if it can't be read.
     func take(_ page: PageName, _ content: Data) -> Bool {
         let day = PageName.key(page.day)
-        if page.mac == file.mac {
+        if page.mac == ownNumber {
             guard let shared = try? JSONDecoder().decode(SharedDay.self, from: content) else { return false }
             file.days[day] = shared.here
             if let away = shared.away { file.away = (file.away ?? [:]).merging([day: away]) { $1 } }
@@ -508,7 +535,7 @@ public final class CountsStore {
     }
 
     private func parts(_ source: Source) -> [Part] {
-        var result: [Part] = []
+        var result = both.flatMap { $0.parts(source) }
         func part(_ days: [String: Day], away: [String: Day], keysFrom: [String: Restart]?, termsFrom: [String: Restart]?, countedSince: String?, mistakesSince: String?, picked: Bool) {
             let keys = keysFrom ?? [:], terms = termsFrom ?? [:]
             if source == .all || picked { result.append(Part(days: days, keysFrom: keys, termsFrom: terms, countedSince: countedSince, mistakesSince: mistakesSince)) }
@@ -564,7 +591,9 @@ public final class CountsStore {
     }
 
     /// The modifier shortcuts and combos the keyboard has; empty until its firmware lists them.
-    public var routeList: [RouteUse] { file.routeList ?? [] }
+    public var routeList: [RouteUse] {
+        both.flatMap(\.routeList).reduce(into: file.routeList ?? []) { list, route in if !list.contains(where: { $0.id == route.id }) { list.append(route) } }
+    }
 
     /// The first day (as a day key) shortcut uses and same-finger presses were collected.
     public func countedSince(_ source: Source = .here) -> String? { parts(source).compactMap(\.countedSince).min() }
@@ -666,7 +695,7 @@ public final class CountsStore {
             kind: { byLabel ? (holds ? ($0.away ? "awayHolds" : "holds") : ($0.away ? "awayPresses" : "presses")) : nil }, now: now) { holds ? $0.holds : $0.presses }
     }
 
-    public var isEmpty: Bool { file.days.isEmpty && others.isEmpty && !hasAway }
+    public var isEmpty: Bool { file.days.isEmpty && others.isEmpty && !hasAway && both.allSatisfy(\.isEmpty) }
 
     /// Erases every count, here, in the copy, and on the keyboard as soon as it is there. The
     /// keymap, the last away batch and this Mac's name aren't counts.
@@ -679,7 +708,7 @@ public final class CountsStore {
         file.mac = old.mac
         file.name = old.name
         file.titleVersion = old.titleVersion
-        file.erasePages = old.mac == nil ? nil : true
+        file.erasePages = ownNumber == nil ? nil : true
         if save(), let backup { try? FileManager.default.removeItem(at: backup) }
     }
 
@@ -692,12 +721,12 @@ public final class CountsStore {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             keepCopy()
             try data.write(to: url, options: .atomic)
-            if saveFailed { problem = nil }
+            if saveFailed { trouble = nil }
             saveFailed = false
             return true
         } catch {
             saveFailed = true
-            problem = "The totals can't be saved: \(error.localizedDescription)"
+            trouble = "The totals can't be saved: \(error.localizedDescription)"
             return false
         }
     }

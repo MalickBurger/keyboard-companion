@@ -21,13 +21,30 @@ public enum Wire {
     public enum Command: UInt8 {
         case hello = 0x01, keymap = 0x02, counts = 0x03, setLayer = 0x04
         case awaySummary = 0x05, awayCounts = 0x06, awayClear = 0x07, boot = 0x08, timing = 0x09
-        case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C
+        case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C, collect = 0x0D
         case layersEvent = 0x10, capsEvent = 0x11, recordingEvent = 0x12, pickerEvent = 0x13, pickerKeyEvent = 0x14, searchEvent = 0x15, talkEvent = 0x16
         case notebookList = 0x20, notebookRead = 0x21, notebookFill = 0x22, notebookSave = 0x23, notebookForget = 0x24, unknown = 0xFF
     }
 
+    /// What a keyboard says about itself, and how it is right now.
+    public struct Hello: Equatable, Sendable {
+        public var version = Wire.protocolVersion
+        public var layers = 0, rows = 0, cols = 0, topLayer = 0
+        public var state: UInt32 = 0
+        public var caps = false, recording = false
+        public var build: UInt32 = 0
+        public var picker = false, search = false, talk = false, notebook = false, pictures = false
+        /// It hands over everything it counted in answer to one request.
+        public var countsAtOnce = false
+        public var number: UInt8 = 0
+        /// How many pages its notebook has.
+        public var pages = 256
+
+        public init() {}
+    }
+
     public enum Message: Equatable {
-        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false, notebook: Bool = false, pictures: Bool = false, number: UInt8 = 0)
+        case hello(Hello)
         case keymap(layer: Int, chunk: Int, keycodes: [UInt16])
         case counts(layer: Int, chunk: Int, kind: Int, counts: [UInt16])
         case setLayer(layer: Int, on: Bool)
@@ -55,6 +72,8 @@ public enum Wire {
         /// The talk key is held, or let go of.
         case talk(Bool)
         case pasted(ok: Bool)
+        /// Everything counted since last asked has been sent, in this many reports.
+        case collected(reports: Int)
         /// Pages of the notebook in use, from `from` on; `next` is where to go on from.
         case notebookList(from: Int, next: Int, pages: [Int: PageName])
         case notebookRead(page: Int, at: Int, bytes: [UInt8])
@@ -105,20 +124,24 @@ public enum Wire {
         report([Command.awayClear.rawValue] + (0..<4).map { UInt8((batch >> (8 * UInt32($0))) & 0xFF) })
     }
 
-    /// Restarts the keyboard into its flashing drive.
-    public static func boot() -> [UInt8] { report([Command.boot.rawValue] + Array("BOOT".utf8)) }
+    /// Asks for everything that was counted, all at once.
+    public static func collect() -> [UInt8] { report([Command.collect.rawValue]) }
+
+    /// Restarts the keyboard into its flashing drive, or the half of it that the cable isn't in.
+    public static func boot(otherHalf: Bool = false) -> [UInt8] { report([Command.boot.rawValue] + Array("BOOT".utf8) + [otherHalf ? 1 : 0]) }
     public static func timing(position: Int) -> [UInt8] { report([Command.timing.rawValue, UInt8(position)]) }
     public static func routes(chunk: Int) -> [UInt8] { report([Command.routes.rawValue, UInt8(chunk)]) }
     public static func sameFinger(chunk: Int) -> [UInt8] { report([Command.sameFinger.rawValue, UInt8(chunk)]) }
 
-    public static let notebookPages = 256
     public static let pageSize = 4096
-    static let perRead = 27, perFill = 28
+    static let perRead = 27
+    /// How much of a page fits in a report, one byte less where the number takes the last one.
+    static func perFill(numbered: Bool) -> Int { numbered ? 27 : 28 }
     private static func low(_ n: Int) -> UInt8 { UInt8(n & 0xFF) }
     private static func high(_ n: Int) -> UInt8 { UInt8(n >> 8 & 0xFF) }
     public static func notebookList(from: Int) -> [UInt8] { report([Command.notebookList.rawValue, low(from), high(from)]) }
     public static func notebookRead(page: Int, at: Int) -> [UInt8] { report([Command.notebookRead.rawValue, UInt8(page), low(at), high(at)]) }
-    public static func notebookFill(at: Int, _ bytes: Data) -> [UInt8] { report([Command.notebookFill.rawValue, low(at), high(at)] + bytes.prefix(perFill)) }
+    public static func notebookFill(at: Int, _ bytes: Data) -> [UInt8] { report([Command.notebookFill.rawValue, low(at), high(at)] + bytes) }
     public static func notebookSave(page: Int) -> [UInt8] { report([Command.notebookSave.rawValue, UInt8(page)]) }
     public static func notebookForget(page: Int) -> [UInt8] { report([Command.notebookForget.rawValue, UInt8(page)]) }
 
@@ -132,8 +155,17 @@ public enum Wire {
         guard r.count >= size, r[0] == magic, let command = Command(rawValue: r[1]) else { return nil }
         switch command {
         case .hello:
-            return .hello(version: Int(r[2]), layers: Int(r[3]), rows: Int(r[4]), cols: Int(r[5]),
-                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0, notebook: r[17] & 8 != 0, pictures: r[17] & 16 != 0, number: r[18])
+            var hello = Hello()
+            hello.version = Int(r[2])
+            (hello.layers, hello.rows, hello.cols, hello.topLayer) = (Int(r[3]), Int(r[4]), Int(r[5]), Int(r[6]))
+            hello.state = u32(r, 7)
+            (hello.caps, hello.recording) = (r[11] != 0, r[12] != 0)
+            hello.build = u32(r, 13)
+            let has = { (bit: Int) in r[17] & (1 << bit) != 0 }
+            (hello.picker, hello.search, hello.talk, hello.notebook, hello.pictures, hello.countsAtOnce) = (has(0), has(1), has(2), has(3), has(4), has(5))
+            hello.number = r[18]
+            hello.pages = r[19] == 0 ? 256 : Int(r[19])
+            return .hello(hello)
         case .keymap:
             let n = min(Int(r[4]), perChunk)
             return .keymap(layer: Int(r[2]), chunk: Int(r[3]), keycodes: (0..<n).map { u16(r, 5 + 2 * $0) })
@@ -179,6 +211,8 @@ public enum Wire {
             return .talk(r[2] != 0)
         case .paste:
             return .pasted(ok: r[2] != 0 || r[3] != 0)  // told to forget it, there was nothing to press
+        case .collect:
+            return .collected(reports: Int(r[2]))
         case .notebookList:
             let n = min(Int(r[4]), 2)
             return .notebookList(from: Int(u16(r, 2)), next: Int(u16(r, 5)), pages: (0..<n).reduce(into: [:]) { pages, i in

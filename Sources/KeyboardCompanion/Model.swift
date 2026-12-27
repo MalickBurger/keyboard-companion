@@ -38,22 +38,33 @@ final class CompanionModel: ObservableObject {
         case outdated(Int)
     }
 
-    /// How the link to the Piantor is, which the totals and the Firmware page are about.
-    @Published private(set) var status = Status.searching
-    @Published private(set) var toucanStatus = Status.searching
-    @Published private(set) var isToucanInUse = false
-    /// How the link to the keyboard in use is, for what the menu and the window say about it.
-    var statusInUse: Status { isToucanInUse ? toucanStatus : status }
+    /// One of the two keyboards: how the link to it is, and what it last said about itself.
+    struct KeyboardState: Equatable {
+        var status = Status.searching
+        /// What it last reported, also from an earlier day while it isn't connected; empty if it never has.
+        var keymap: [[UInt16]] = []
+        var cols = Sample.cols
+        /// Which version of its keymap folder the firmware was built from; 0 if it doesn't say.
+        var build: UInt32 = 0
+        /// What its firmware has: the clipboard picker and the search in it, the talk key, Enter + G and leaving a
+        /// picture's paste in a terminal to this app, and carrying totals between Macs.
+        var hasPicker = false, hasSearch = false, hasTalk = false, hasPictures = false, sharesTotals = false
+        /// Whether it counts shortcut uses, and presses followed by Backspace; false for older firmware.
+        var countsRoutes: Bool?, countsMistakes: Bool?
+
+        var isReady: Bool { if case .ready = status { true } else { false } }
+    }
+
+    @Published private(set) var states: [Keyboard: KeyboardState] = [:]
+    subscript(board: Keyboard) -> KeyboardState { states[board] ?? KeyboardState() }
+    /// The keyboard that was used last, which the menu, the popup and the keymap page are about.
+    @Published private(set) var inUse = Keyboard.piantor
     @Published private(set) var topLayer = 0
     /// Every layer switched on right now, one bit per layer (the top one is `topLayer`).
     @Published private(set) var layersOn: UInt32 = 0
     @Published private(set) var capsWord = false
     /// The keyboard is recording keys for its Replay key.
     @Published private(set) var recording = false
-    /// What the keyboard last reported, also from an earlier day while it isn't connected; empty
-    /// if it never has.
-    @Published private(set) var keymap: [[UInt16]] = []
-    @Published private(set) var cols = Sample.cols
     /// A layer that has stayed on (toggled rather than held), shown in the menu bar.
     @Published private(set) var stickyLayer: Int?
     /// The section the app's window shows.
@@ -61,13 +72,6 @@ final class CompanionModel: ObservableObject {
     @Published private(set) var lastApp: AppRef?
     @Published private(set) var lastCollected: Date?
     @Published private(set) var totalsVersion = 0
-    /// Whether the keyboard counts shortcut uses and same-finger presses; false for older firmware.
-    @Published private(set) var countsRoutes: Bool?
-    /// Whether the keyboard counts presses followed by Backspace; false for older firmware.
-    @Published private(set) var countsMistakes: Bool?
-    /// Which version of the keymap folder the connected keyboard's firmware was built from; 0 if
-    /// it doesn't say.
-    @Published private(set) var keyboardBuild: UInt32 = 0
 
     @Published var showLayouts: Bool { didSet { defaults.set(showLayouts, forKey: "showLayouts"); refreshOverlay() } }
     @Published var showBadge: Bool { didSet { defaults.set(showBadge, forKey: "showBadge"); refreshOverlay() } }
@@ -81,27 +85,20 @@ final class CompanionModel: ObservableObject {
     @Published private(set) var opensAtLogin = false
     @Published private(set) var loginNote: String?
 
-    /// Whether the connected keyboard's firmware has the clipboard picker.
-    @Published private(set) var hasPicker = false
-    @Published private(set) var hasSearch = false
-    @Published private(set) var hasTalk = false
-    /// Whether it has Enter + G, and leaves a picture's paste in a terminal to this app.
-    @Published private(set) var hasPictures = false
-    /// Whether the connected keyboard's firmware carries totals between Macs.
-    @Published private(set) var sharesTotals = false
-
-    let store: CountsStore
+    /// Each keyboard's totals, in a file of its own, and the two added up.
+    let stores: [Keyboard: CountsStore]
+    let bothTotals: CountsStore
+    /// The totals of one keyboard, or of both.
+    func totals(_ board: Keyboard?) -> CountsStore { board.flatMap { stores[$0] } ?? bothTotals }
     let clipboard: ClipboardModel
     let dictation: DictationModel
     let demo: Bool
     /// The Claude conversations that wait for you.
     let waiting = WaitingClaude()
     private let defaults = UserDefaults.standard
-    private let link = HIDLink()
-    private let toucanLink = HIDLink.toucan()
-    private var session: KeyboardSession!
+    private let links: [Keyboard: HIDLink] = [.piantor: HIDLink(), .toucan: HIDLink.toucan()]
     private var keyboards: Keyboards!
-    private var notebook: Notebook!
+    private var notebooks: [Notebook] = []
     private let overlay = OverlayController()
     private var timers: [Timer] = []
     private var peekTask: Task<Void, Never>?
@@ -129,74 +126,52 @@ final class CompanionModel: ObservableObject {
             numberApps = []
         }
         if demo {
-            store = CountsStore(url: nil)
+            stores = [.piantor: CountsStore(url: nil), .toucan: CountsStore(url: nil)]
+            bothTotals = CountsStore(together: Keyboard.allCases.compactMap { [stores] in stores[$0] })
+            Sample.fill(piantor: stores[.piantor]!, toucan: stores[.toucan]!)
             clipboard = ClipboardModel.sample()
             dictation = DictationModel(on: true, fixes: [WordFix(heard: "get push", write: "git push"), WordFix(heard: "key map", write: "keymap")].compactMap { $0 }, demo: true)
-            hasPicker = true
-            hasSearch = true
-            hasTalk = true
-            hasPictures = true
-            // Two symbols that swapped places, so the heatmap's note about changed keys shows.
-            var before = Sample.fullKeymap
-            before[Layout.symbolLayer].swapAt(13, 14)
-            store.note(keymap: before, cols: Sample.cols)
-            store.note(keymap: Sample.fullKeymap, cols: Sample.cols)
-            let counts = Sample.presses[0] ?? []
-            // Smaller totals on the Nav and Sym layers, so the layer picker has something to show.
-            let layers = (0..<6).map { layer in counts.map { UInt16(layer == 0 ? $0 : layer == 2 ? $0 / 9 : layer == 4 ? $0 / 6 : 0) } }
-            var typed = CollectedTotals(layers: 0, positions: 0)
-            typed.presses = layers
-            typed.holds = layers.map { $0.map { _ in 0 } }
-            typed.thenBackspace = layers.map(Sample.mistakes)
-            typed.countsMistakes = true
-            store.add(typed)
-            countsMistakes = true
-            Sample.addTypingDay(to: store)
-            var extras = CollectedTotals(layers: 0, positions: 0)
-            extras.routes = Sample.routes
-            extras.sameFinger = Sample.sameFinger
-            store.add(extras)
-            countsRoutes = true
-            store.addAway(batch: 1, presses: [counts.map { UInt32($0 / 4) }], holds: [counts.map { _ in 0 }])
-            store.computerName = "MacBook Pro"
-            Sample.addOtherMac(to: store)
-            sharesTotals = true
-            keymap = Sample.fullKeymap
-            status = .ready("Piantor Pro (sample)")
+            for (board, name) in [(Keyboard.piantor, "Piantor Pro (sample)"), (.toucan, "Toucan (sample)")] {
+                states[board] = KeyboardState(status: .ready(name), keymap: Sample.fullKeymap, hasPicker: true, hasSearch: true, hasTalk: true, hasPictures: true,
+                                              sharesTotals: true, countsRoutes: true, countsMistakes: true)
+            }
             return
         }
         // The app was called Piantor Companion at first, and its data stayed where it was.
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("PiantorCompanion")
-        store = CountsStore(url: folder.appendingPathComponent("totals.json"))
-        if let name = SCDynamicStoreCopyComputerName(nil, nil) { store.computerName = name as String }
+        let totals = CountsStore(url: folder.appendingPathComponent("totals.json"))
+        if let name = SCDynamicStoreCopyComputerName(nil, nil) { totals.computerName = name as String }
+        stores = [.piantor: totals, .toucan: CountsStore(url: folder.appendingPathComponent("totals-toucan2.json"), twin: totals)]
+        bothTotals = CountsStore(together: Keyboard.allCases.compactMap { [stores] in stores[$0] })
         clipboard = ClipboardModel(store: ClipboardStore(folder: folder.appendingPathComponent("Clipboard"), oldPins: folder.appendingPathComponent("pins.json")) {
             try ClipboardKey.fetch()
         }, downloads: .real)
         dictation = DictationModel()
-        if let last = store.keymap {
-            keymap = last.layers
-            cols = last.cols
+        for board in Keyboard.allCases {
+            let last = stores[board]?.keymap
+            states[board] = KeyboardState(keymap: last?.layers ?? [], cols: last?.cols ?? Sample.cols)
         }
-        session = KeyboardSession(send: { [link] in link.send($0) })
-        keyboards = Keyboards(piantor: session, toucan: KeyboardSession(send: { [toucanLink] in toucanLink.send($0) }))
-        session.collected = { [weak self] collected in
-            guard let self else { return }
-            store.add(collected)
-            if countsRoutes != session.countsRoutes { countsRoutes = session.countsRoutes }
-            if countsMistakes != session.countsMistakes { countsMistakes = session.countsMistakes }
-            lastCollected = Date()
-            totalsVersion += 1
-            trackTyping(presses: collected.presses.joined().reduce(0) { $0 + Int($1) })
+        keyboards = Keyboards(piantor: KeyboardSession(send: { [link = links[.piantor]!] in link.send($0) }), toucan: KeyboardSession(send: { [link = links[.toucan]!] in link.send($0) }))
+        for board in Keyboard.allCases {
+            let session = keyboards[board], store = self.totals(board)
+            session.collected = { [weak self] collected in
+                guard let self else { return }
+                store.add(collected)
+                sync()
+                lastCollected = Date()
+                totalsVersion += 1
+                trackTyping(presses: collected.presses.joined().reduce(0) { $0 + Int($1) })
+            }
+            session.awayCollected = { [weak self] batch, presses, holds in
+                defer { self?.totalsVersion += 1 }
+                return store.addAway(batch: batch, presses: presses, holds: holds)
+            }
+            session.awayAlreadySaved = { store.wasSaved(awayBatch: $0, total: $1) }
+            let notebook = Notebook(session: session, store: store)
+            notebook.changed = { [weak self] in self?.totalsVersion += 1 }
+            notebooks.append(notebook)
         }
-        session.awayCollected = { [weak self] batch, presses, holds in
-            guard let self else { return false }
-            defer { totalsVersion += 1 }
-            return store.addAway(batch: batch, presses: presses, holds: holds)
-        }
-        session.awayAlreadySaved = { [weak self] in self?.store.wasSaved(awayBatch: $0, total: $1) ?? false }
-        notebook = Notebook(session: session, store: store)
-        notebook.changed = { [weak self] in self?.totalsVersion += 1 }
         for keyboard in keyboards.all {
             keyboard.changed = { [weak self] in self?.sync() }
             keyboard.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1, yours: $2) }
@@ -235,7 +210,9 @@ final class CompanionModel: ObservableObject {
         dictation.forgetPaste = { [weak self] in self?.keyboards.forgetPaste(.talk) }
         dictation.redrawn = { [weak self] in self?.refreshOverlay() }
         clipboard.pickerRedrawn = { [weak self] in self?.refreshOverlay() }
-        for (link, keyboard) in zip([link, toucanLink], keyboards.all) {
+        for board in Keyboard.allCases {
+            let keyboard = keyboards[board]
+            guard let link = links[board] else { continue }
             link.received = { [unowned keyboard] in keyboard.receive($0) }
             link.connected = { [weak self, unowned keyboard] _ in
                 self?.offer()
@@ -253,11 +230,11 @@ final class CompanionModel: ObservableObject {
             MainActor.assumeIsolated {
                 self?.offer()
                 self?.keyboards.heartbeat()
-                self?.notebook.tick()
+                self?.notebooks.forEach { $0.tick() }
             }
         })
         timers.append(Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.session.collectCounts() }
+            MainActor.assumeIsolated { self?.keyboards.collectCounts() }
         })
         // Common modes: they also run while a menu is open or a view is scrolling.
         for timer in timers { RunLoop.main.add(timer, forMode: .common) }
@@ -283,9 +260,10 @@ final class CompanionModel: ObservableObject {
         opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    /// Whether the Piantor is connected and answers.
-    var isReady: Bool { if case .ready = status { true } else { false } }
-    var isAnyReady: Bool { if case .ready = statusInUse { true } else { isReady } }
+    /// Whether a keyboard is connected and answers.
+    var isReady: Bool { states.values.contains(where: \.isReady) }
+    /// Whether one that is connected waits for new firmware to have this.
+    func lacks(_ feature: KeyPath<KeyboardState, Bool>) -> Bool { states.values.contains { $0.isReady && !$0[keyPath: feature] } }
 
     /// What this app does for the keyboards, told to them with every hello.
     private func offer() {
@@ -301,27 +279,28 @@ final class CompanionModel: ObservableObject {
         }
     }
 
+    /// Only what differs is changed: this runs at every heartbeat, and each change redraws the window.
     private func sync() {
-        let wasReady = isReady
-        let now = Self.status(of: session, on: link), toucan = Self.status(of: keyboards.toucan, on: toucanLink)
-        // Only when it differs: this runs at every heartbeat, and each change redraws the window.
-        if status != now { status = now }
-        if toucanStatus != toucan { toucanStatus = toucan }
-        let inUse = keyboards.current
-        if isToucanInUse != (inUse === keyboards.toucan) { isToucanInUse.toggle() }
-        if keyboardBuild != session.build { keyboardBuild = session.build }
-        if hasPicker != session.hasPicker { hasPicker = session.hasPicker }
-        if hasSearch != session.hasSearch { hasSearch = session.hasSearch }
-        if hasTalk != session.hasTalk { hasTalk = session.hasTalk }
-        if hasPictures != session.hasPictures { hasPictures = session.hasPictures }
-        if sharesTotals != session.hasNotebook { sharesTotals = session.hasNotebook }
-        if isReady, !wasReady {
-            // The whole keymap has arrived. It stays when the keyboard goes, and is kept with the totals.
-            store.note(keymap: session.keymap, cols: session.cols)
-            if keymap != session.keymap { keymap = session.keymap }
-            if cols != session.cols { cols = session.cols }
-            totalsVersion += 1
+        for board in Keyboard.allCases {
+            guard let link = links[board] else { continue }
+            let session = keyboards[board], was = self[board]
+            var now = was
+            now.status = Self.status(of: session, on: link)
+            now.build = session.build
+            (now.hasPicker, now.hasSearch, now.hasTalk, now.hasPictures, now.sharesTotals) = (session.hasPicker, session.hasSearch, session.hasTalk, session.hasPictures, session.hasNotebook)
+            // Still known from before while it is asked again.
+            now.countsRoutes = session.countsRoutes ?? was.countsRoutes
+            now.countsMistakes = session.countsMistakes ?? was.countsMistakes
+            if now.isReady, !was.isReady {
+                // The whole keymap has arrived. It stays when the keyboard goes, and is kept with the totals.
+                totals(board).note(keymap: session.keymap, cols: session.cols)
+                (now.keymap, now.cols) = (session.keymap, session.cols)
+                totalsVersion += 1
+            }
+            if now != was { states[board] = now }
         }
+        let inUse = keyboards.current, board: Keyboard = inUse === keyboards.toucan ? .toucan : .piantor
+        if self.inUse != board { self.inUse = board }
         if capsWord != inUse.capsWord {
             capsWord = inUse.capsWord
             refreshOverlay()
@@ -350,7 +329,7 @@ final class CompanionModel: ObservableObject {
                 stickyLayer = layer  // switched on for this app: just the badge
             } else {
                 let began = Date()
-                let isHeld = KeymapGuide.isHeld(layer: layer, base: keymapInUse.first ?? [])
+                let isHeld = KeymapGuide.isHeld(layer: layer, base: shownKeymap.first ?? [])
                 peekTask = Task { @MainActor [weak self] in
                     guard let self else { return }
                     try? await Task.sleep(for: .seconds(peekDelay))
@@ -445,7 +424,7 @@ final class CompanionModel: ObservableObject {
     /// Shows the clipboard picker while V is held, what you say while you talk, else the layout being peeked at, else a badge (recording, a layer left on, Caps Word), else nothing.
     private func refreshOverlay() {
         if let picker = clipboard.picker, picker.visible {
-            overlay.showLayout(PickerOverlay(picker: picker, base: keymapInUse.first ?? [], cols: shownCols, canSearch: keyboards?.current.hasSearch ?? hasSearch))
+            overlay.showLayout(PickerOverlay(picker: picker, base: shownKeymap.first ?? [], cols: shownCols, canSearch: self[inUse].hasSearch))
             return
         }
         if dictation.isVisible {
@@ -502,11 +481,12 @@ final class CompanionModel: ObservableObject {
 
     // MARK: Totals
 
-    func collectNow() { session?.collectCounts() }
+    func collectNow() { keyboards?.collectCounts() }
 
     /// Fetches what the keyboard has counted so far. Restarting it wipes those counts.
-    func collectBeforeRestart() async {
-        guard isReady else { return }
+    func collectBeforeRestart(_ board: Keyboard) async {
+        guard self[board].isReady else { return }
+        let session = keyboards[board]
         for _ in 0..<2 {  // one that was already under way may have passed some keys before they were pressed
             let underWay = session.isCollecting
             session.collectCounts()
@@ -516,23 +496,34 @@ final class CompanionModel: ObservableObject {
         }
     }
 
-    /// Restarts the keyboard into its flashing drive; false if it isn't connected over the link.
-    func restartKeyboardIntoFlashing() -> Bool { session?.restartIntoFlashing() ?? false }
+    /// Restarts the keyboard into its flashing drive, or its half without the cable; false if it isn't connected over the link.
+    func restartIntoFlashing(_ board: Keyboard, otherHalf: Bool = false) -> Bool { keyboards?[board].restartIntoFlashing(otherHalf: otherHalf) ?? false }
+    /// Whether it is connected with the cable rather than over Bluetooth.
+    func isWired(_ board: Keyboard) -> Bool { links[board]?.isWired ?? false }
 
     var keymapFolder: URL {
         URL(fileURLWithPath: userspacePath).appendingPathComponent(Firmware.keymapPath)
     }
+    /// The Toucan2's folder, next to the Piantor's; nil where there is none.
+    var toucanFolder: URL? { ToucanFirmware.folder(userspace: userspacePath) }
 
     private let timingCache = FileCache<[Int: Int]>()
     private let shortcutCache = FileCache<(combos: [KeymapGuide.Shortcut], overrides: [KeymapGuide.Shortcut])>()
     private let buildCache = FileCache<UInt32?>()
+    private let toucanTimingCache = FileCache<[Int: Int]>()
+    private let toucanBuildCache = FileCache<UInt32?>()
+
+    /// Where the per-key tapping terms are saved; nil on a Mac without the folder.
+    private func timingFile(_ board: Keyboard) -> URL? {
+        board == .piantor ? keymapFolder.appendingPathComponent("timing.h") : toucanFolder?.appendingPathComponent(ToucanFirmware.timing)
+    }
 
     /// Per-key tapping terms saved in timing.h (not necessarily flashed yet).
-    var savedTimings: [Int: Int] {
-        let file = keymapFolder.appendingPathComponent("timing.h")
-        return timingCache.value(for: [file]) {
-            TimingFile.parse((try? String(contentsOf: file, encoding: .utf8)) ?? "", cols: shownCols)
-        }
+    func savedTimings(_ board: Keyboard) -> [Int: Int] {
+        guard let file = timingFile(board) else { return [:] }
+        let text = { (try? String(contentsOf: file, encoding: .utf8)) ?? "" }
+        return board == .piantor ? timingCache.value(for: [file]) { TimingFile.parse(text(), cols: self[.piantor].cols) }
+            : toucanTimingCache.value(for: [file]) { ToucanTimingFile.parse(text()) }
     }
 
     /// The combos and modifier shortcuts written in keymap.c. A Mac without the keymap folder reads
@@ -549,38 +540,45 @@ final class CompanionModel: ObservableObject {
     /// Whether the keyboard runs what is in the keymap folder.
     enum FirmwareMatch { case notConnected, noFolder, doesNotSay, same, different }
 
-    var firmwareMatch: FirmwareMatch {
-        let folder = buildCache.value(for: Firmware.sources.map { keymapFolder.appendingPathComponent($0) }) {
-            Firmware.fingerprint(keymapFolder: keymapFolder)
+    func firmwareMatch(_ board: Keyboard) -> FirmwareMatch {
+        var folder: UInt32?
+        if board == .piantor {
+            folder = buildCache.value(for: Firmware.sources.map { keymapFolder.appendingPathComponent($0) }) { Firmware.fingerprint(keymapFolder: keymapFolder) }
+        } else if let toucan = toucanFolder {
+            folder = toucanBuildCache.value(for: ToucanFirmware.sources(toucan).map { toucan.appendingPathComponent($0) }) { ToucanFirmware.fingerprint(toucan) }
         }
         guard let folder else { return .noFolder }
-        guard isReady else { return .notConnected }
-        return keyboardBuild == 0 ? .doesNotSay : keyboardBuild == folder ? .same : .different
+        guard self[board].isReady else { return .notConnected }
+        return self[board].build == 0 ? .doesNotSay : self[board].build == folder ? .same : .different
     }
 
     /// Writes timing.h with these per-key terms added to the ones already there.
-    func saveTimings(_ changes: [Int: Int]) throws {
-        var terms = savedTimings
-        for (position, ms) in changes { terms[position] = ms }
-        let base = shownKeymap.first ?? []
-        let names = Dictionary(uniqueKeysWithValues: terms.keys.map { at in
-            (at, at < base.count ? Keycodes.label(base[at]).main : "key \(at)")
-        })
-        let text = TimingFile.render(terms, cols: shownCols, names: names)
-        try text.write(to: keymapFolder.appendingPathComponent("timing.h"), atomically: true, encoding: .utf8)
+    func saveTimings(_ changes: [Int: Int], of board: Keyboard) throws {
+        guard let file = timingFile(board) else { return }
+        var text: String
+        if board == .piantor {
+            let terms = savedTimings(board).merging(changes) { $1 }, base = keymap(of: board).first ?? []
+            let names = Dictionary(uniqueKeysWithValues: terms.keys.map { at in (at, at < base.count ? Keycodes.label(base[at]).main : "key \(at)") })
+            text = TimingFile.render(terms, cols: self[board].cols, names: names)
+        } else {
+            text = ToucanTimingFile.changed(try String(contentsOf: file, encoding: .utf8), changes)
+        }
+        try text.write(to: file, atomically: true, encoding: .utf8)
         totalsVersion += 1
     }
 
     func eraseTotals() {
-        store.eraseAll()
-        notebook?.hurry()
+        stores.values.forEach { $0.eraseAll() }
+        notebooks.forEach { $0.hurry() }
         totalsVersion += 1
     }
 
-    /// Gives this Mac another name on your other Macs; the computer's own when it is empty.
+    /// The name of this Mac on your other Macs; the computer's own when it is empty.
+    var macName: String { totals(.piantor).name }
+    var computerName: String { totals(.piantor).computerName }
     func renameMac(_ name: String) {
-        store.name = name
-        notebook?.hurry()
+        totals(.piantor).name = name
+        notebooks.forEach { $0.hurry() }
     }
 
     /// For the popup test: whether anything has been on the screen yet.
@@ -589,14 +587,16 @@ final class CompanionModel: ObservableObject {
     /// For the popup test: acts as if new totals arrived.
     func pretendTotals() { totalsVersion += 1 }
 
-    /// The keymap to draw: the keyboard's, or the built-in sample if it has never connected.
-    var shownKeymap: [[UInt16]] { keymap.isEmpty ? Sample.fullKeymap : keymap }
-    var shownCols: Int { keymap.isEmpty ? Sample.cols : cols }
-    /// The same for the keyboard being typed on. The Toucan2 reports its keys in the Piantor's places.
-    var keymapInUse: [[UInt16]] {
-        guard isToucanInUse, let toucan = keyboards?.toucan, toucan.state == .ready else { return shownKeymap }
-        return toucan.keymap
+    /// The keymap of a keyboard as it last reported it. Until it ever has, the other's, which is meant to be the
+    /// same, or else the built-in sample. The Toucan2 reports its keys in the Piantor's places.
+    func keymap(of board: Keyboard) -> [[UInt16]] {
+        [self[board].keymap, self[.piantor].keymap, self[.toucan].keymap].first { !$0.isEmpty } ?? Sample.fullKeymap
     }
+    /// Whether a keyboard ever reported one.
+    var knowsKeymap: Bool { states.values.contains { !$0.keymap.isEmpty } }
+    /// That of the keyboard in use, to draw.
+    var shownKeymap: [[UInt16]] { keymap(of: inUse) }
+    var shownCols: Int { self[inUse].cols }
     /// 36 keys when the keymap never uses the outer pinky column, else all 42.
     var shownKeys: [PhysicalKey] { Layout.keys(for: shownKeymap, cols: shownCols) }
 }

@@ -12,7 +12,7 @@ struct MenuLabel: View {
         if let layer = model.stickyLayer {
             Text(Keycodes.layerName(layer).uppercased())
         } else {
-            Image(nsImage: MenuIcon.image(isReady: model.isAnyReady, waiting: waiting.count))
+            Image(nsImage: MenuIcon.image(isReady: model.isReady, waiting: waiting.count))
         }
     }
 }
@@ -25,7 +25,7 @@ struct MenuView: View {
 
     var body: some View {
         let _ = model.totalsVersion
-        let today = model.store.daily(last: 1, source: .all).last
+        let today = model.bothTotals.daily(last: 1, source: .all).last
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 9) {
@@ -149,7 +149,7 @@ struct LayerOverlay: View {
 
     @MainActor init(layer: Int, model: CompanionModel) {
         self.layer = layer
-        content = KeymapContent(model: model, inUse: true)
+        content = KeymapContent(model: model)
     }
 
     var body: some View {

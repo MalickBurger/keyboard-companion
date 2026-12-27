@@ -7,6 +7,9 @@ struct TimingView: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var period: CountsStore.Period
     @Binding var source: CountsStore.Source
+    @Binding var board: Keyboard?
+    /// Each keyboard has limits of its own, so this page is about one of them.
+    private var one: Keyboard { board ?? .piantor }
     /// Suggestions left out when saving; all are in unless you untick them.
     @State private var skipped: Set<Int> = []
     @State private var problem: String?
@@ -24,9 +27,9 @@ struct TimingView: View {
 
     /// Tap/hold keys on the base layer, left hand pinky to index, then right, then thumbs.
     private var positions: [Int] {
-        let base = model.shownKeymap.first ?? []
-        let cols = model.shownCols
-        return model.shownKeys
+        let map = model.keymap(of: one), base = map.first ?? []
+        let cols = model[one].cols
+        return Layout.keys(for: map, cols: cols)
             .filter { key in
                 let at = Layout.position(key, cols: cols)
                 return at < base.count && Keycodes.isDualRole(base[at])
@@ -40,12 +43,12 @@ struct TimingView: View {
     }
 
     private var items: [Item] {
-        let source = model.source(source, watched: true)
-        let terms = model.store.terms
-        let saved = model.savedTimings
-        let base = model.shownKeymap.first ?? []
+        let source = model.source(source, of: one, watched: true), store = model.totals(one)
+        let terms = store.terms
+        let saved = model.savedTimings(one)
+        let base = model.keymap(of: one).first ?? []
         return positions.map { at in
-            let key = model.store.timing(period, source: source, position: at)
+            let key = store.timing(period, source: source, position: at)
             let term = terms[at] ?? saved[at] ?? 150
             return Item(advice: TimingAdvice(position: at, bands: key.bands, term: term, holds: key.holds,
                                              heldThenBackspace: key.heldThenBackspace, heldAlone: key.heldAlone),
@@ -61,24 +64,24 @@ struct TimingView: View {
         let pending = items.filter { $0.pending != nil }.count
         let chosen = suggested.filter { !skipped.contains($0.id) }
         Page(title: "Timing", note: "How long you hold each key for a tap, against the limit where it becomes a hold") {
-            SourcePicker(source: $source, watched: true)
+            SourcePicker(source: $source, board: $board, watched: true, oneBoard: true)
             PeriodPicker(period: $period)
         } content: {
             if let problem {
                 Notice(tone: .warning, text: problem)
-            } else if !suggested.isEmpty, model.firmwareMatch == .noFolder {
+            } else if !suggested.isEmpty, model.firmwareMatch(one) == .noFolder {
                 Notice(tone: .info, text: "New limits can only be saved on the Mac that has your keymap folder.")
             } else if pending > 0 {
-                Notice(tone: .info, text: "\(pending) new limit\(pending == 1 ? " is" : "s are") saved. The keyboard uses \(pending == 1 ? "it" : "them") after the next firmware update.",
+                Notice(tone: .info, text: "\(pending) new limit\(pending == 1 ? " is" : "s are") saved. The \(one.rawValue) uses \(pending == 1 ? "it" : "them") after \(one == .toucan ? "you commit and push the change and update its firmware" : "the next firmware update").",
                        button: "Open Firmware") { model.section = .update }
             } else if suggested.isEmpty, items.contains(where: { $0.advice.verdict == .fine }) {
                 Notice(tone: .good, text: "Your limits suit how you type. Nothing to change.")
             }
             if !suggested.isEmpty {
-                Card(title: "Worth changing", info: "A limit that is too short turns slow taps into holds, so the letter is lost. One that is too long makes you wait for a modifier. Saving writes timing.h in your keymap folder; the keyboard changes at the next firmware update.") {
+                Card(title: "Worth changing", info: "A limit that is too short turns slow taps into holds, so the letter is lost. One that is too long makes you wait for a modifier. Saving writes timing.h in the \(one.rawValue)'s keymap folder; the keyboard changes at the next firmware update.") {
                     Button("Save \(chosen.count) change\(chosen.count == 1 ? "" : "s")") { save(chosen) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(chosen.isEmpty || model.firmwareMatch == .noFolder)
+                        .disabled(chosen.isEmpty || model.firmwareMatch(one) == .noFolder)
                 } content: {
                     VStack(spacing: 0) {
                         ForEach(suggested) { item in
@@ -184,7 +187,7 @@ struct TimingView: View {
 
     private func save(_ items: [Item]) {
         do {
-            try model.saveTimings(Dictionary(uniqueKeysWithValues: items.compactMap { item in item.suggested.map { (item.id, $0) } }))
+            try model.saveTimings(Dictionary(uniqueKeysWithValues: items.compactMap { item in item.suggested.map { (item.id, $0) } }), of: one)
             skipped = []
             problem = nil
         } catch {

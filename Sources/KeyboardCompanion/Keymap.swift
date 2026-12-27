@@ -34,7 +34,7 @@ struct KeymapView: View {
         let hasCorner = KeymapContent.corners.contains { $0.layer == onNow }
         let shown = layer ?? (wanted.isEmpty && !hasCorner ? onNow : nil)
         let focus = shown == nil && wanted.isEmpty ? onNow : nil
-        Page(title: "Keymap", note: model.keymap.isEmpty ? "A sample until your keyboard is connected" : "Hold a layer key on the keyboard and it lights up here") {
+        Page(title: "Keymap", note: !model.knowsKeymap ? "A sample until your keyboard is connected" : "Hold a layer key on the keyboard and it lights up here") {
             Text(saved ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
             SearchField(text: $query)
             Button("Save as PDF…") { save(content) }
@@ -102,7 +102,7 @@ struct KeymapView: View {
     private func save(_ content: KeymapContent) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = "Piantor keymap.pdf"
+        panel.nameFieldStringValue = "\(content.board.rawValue) keymap.pdf"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         saved = SheetExport.writePDF(content, to: url) ? "Saved" : "Couldn't save it"
     }
@@ -281,7 +281,7 @@ struct SheetPage: View {
         let rows = stride(from: 0, to: layers.count, by: 2).map { Array(layers[$0..<min($0 + 2, layers.count)]) }
         VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Piantor Pro keymap").font(.title2.bold())
+                Text("\(content.board.rawValue) keymap").font(.title2.bold())
                 Spacer()
                 Text(Date().formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary)
             }

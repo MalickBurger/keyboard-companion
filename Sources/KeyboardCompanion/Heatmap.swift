@@ -31,6 +31,7 @@ struct HeatmapView: View {
     @Environment(\.colorScheme) private var scheme
     @Binding var period: CountsStore.Period
     @Binding var source: CountsStore.Source
+    @Binding var board: Keyboard?
     @State var mode = HeatmapMode.presses
     @State var layer = 0
     /// A key needs this many presses before its share of mistakes means anything.
@@ -51,13 +52,13 @@ struct HeatmapView: View {
 
     var body: some View {
         let _ = model.totalsVersion
-        let content = KeymapContent(model: model)
+        let content = KeymapContent(model: model, board: board ?? .piantor), store = model.totals(board)
         let mistakes = mode == .mistakes
-        let source = model.source(source, watched: mistakes)
-        let totals = mistakes ? model.store.mistakes(period, source: source, byLabel: true)
-            : model.store.totals(period, holds: mode == .holds, source: source, byLabel: true)
+        let source = model.source(source, of: board, watched: mistakes)
+        let totals = mistakes ? store.mistakes(period, source: source, byLabel: true)
+            : store.totals(period, holds: mode == .holds, source: source, byLabel: true)
         // Mistakes are measured against the presses since the keyboard began counting them.
-        let pressed = mistakes ? model.store.totals(period, holds: false, source: source, alongside: .mistakes, byLabel: true)[layer] ?? [] : []
+        let pressed = mistakes ? store.totals(period, holds: false, source: source, alongside: .mistakes, byLabel: true)[layer] ?? [] : []
         let counts = totals[layer] ?? []
         let entries = content.keys.map { key -> Entry in
             let at = content.position(key)
@@ -70,7 +71,7 @@ struct HeatmapView: View {
         let level = { (entry: Entry) -> Double in mistakes ? (entry.rate ?? 0) / peak : Double(entry.count) / peak }
         let dark = scheme == .dark
         Page(title: "Heatmap", note: note(content)) {
-            SourcePicker(source: $source, watched: mistakes)
+            SourcePicker(source: $source, board: $board, watched: mistakes)
             PeriodPicker(period: $period)
         } content: {
             LayerPicker(layers: content.layers.map { $0 }, selection: Binding(get: { layer }, set: { layer = $0 ?? 0 })) { layer in
@@ -219,8 +220,8 @@ struct HeatmapView: View {
 
     /// The line under the title: what needs saying, or how fresh the totals are.
     private func note(_ content: KeymapContent) -> String {
-        if let problem = model.store.problem { return problem }
-        if mode == .mistakes, model.countsMistakes == false { return "The keyboard counts mistakes once its firmware is updated" }
+        if let problem = model.totals(board).problem { return problem }
+        if mode == .mistakes, model[board ?? .piantor].countsMistakes == false { return "The keyboard counts mistakes once its firmware is updated" }
         if let restartNote { return restartNote }
         if let at = model.lastCollected { return "Which keys you press · updated \(at.formatted(date: .omitted, time: .shortened))" }
         return model.isReady || model.demo ? "Which keys you press, and how much" : "Totals up to when the keyboard was last connected"
@@ -228,7 +229,7 @@ struct HeatmapView: View {
 
     /// Says so when some keys on this layer count from partway through the period.
     private var restartNote: String? {
-        let restarted = model.store.restarted(layer: layer, period)
+        let restarted = model.totals(board).restarted(layer: layer, period)
         guard let latest = restarted.values.max() else { return nil }
         let day = Words.day(latest)
         if restarted.count == 1 { return "1 key changed on \(day) and counts from then" }

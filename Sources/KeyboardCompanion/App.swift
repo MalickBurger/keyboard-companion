@@ -238,9 +238,9 @@ enum Previews {
         practice.showForPreview("(", records: ["(": record, "=": quick, "{": record])
         /// The app's window showing one section, at the size it opens with.
         func main(_ section: AppSection, _ name: String, period: CountsStore.Period = .week, source: CountsStore.Source = .all, mode: HeatmapMode = .presses,
-                  layer: Int = 0, updater: FirmwareUpdater? = nil) {
+                  board: Keyboard? = nil, layer: Int = 0, updater: FirmwareUpdater? = nil) {
             model.section = section
-            window(MainView(period: period, source: source, mode: mode, layer: layer)
+            window(MainView(period: period, source: source, board: board, mode: mode, layer: layer)
                 .frame(width: 1280, height: 820)
                 .environmentObject(practice)
                 .environmentObject(updater ?? FirmwareUpdater()), name)
@@ -261,11 +261,13 @@ enum Previews {
         main(.heatmap, "heatmap-mistakes", mode: .mistakes)
         main(.heatmap, "heatmap-mistakes-sym", mode: .mistakes, layer: 4)
         main(.heatmap, "heatmap-nav-today", period: .today, layer: 2)
-        if let work = model.store.macs.first { main(.heatmap, "heatmap-work", source: .mac(work.id)) }
+        if let work = model.bothTotals.macs.first { main(.heatmap, "heatmap-work", source: .mac(work.id)) }
         main(.fingers, "fingers")
         main(.fingers, "fingers-today", period: .today)
         main(.duplicates, "duplicates")
         main(.timing, "timing")
+        main(.heatmap, "heatmap-toucan", board: .toucan)
+        main(.timing, "timing-toucan", board: .toucan)
         main(.rhythm, "rhythm")
         main(.practice, "practice")
         main(.settings, "settings")
@@ -276,6 +278,8 @@ enum Previews {
         model.dictation.pretend(.idle)
         main(.update, "update")
         main(.update, "update-by-hand", updater: FirmwareUpdater(preview: .waitingForDrive(byHand: true)))
+        main(.update, "update-toucan", updater: FirmwareUpdater(preview: .reconnecting, of: .toucan))
+        main(.update, "update-right-half", updater: FirmwareUpdater(preview: .waitingForRight, of: .toucan))
     }
 }
 

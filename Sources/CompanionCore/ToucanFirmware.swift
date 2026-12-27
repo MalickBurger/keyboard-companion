@@ -1,0 +1,121 @@
+import CryptoKit
+import Foundation
+
+/// Fetches the Toucan2's firmware from GitHub, which builds it (.github/workflows/toucan2.yml), and knows what it
+/// was built from. The keyboard has two halves with a file each. Only the left one, which has the keymap, needs
+/// every update; the right one passes its keys on.
+public enum ToucanFirmware {
+    /// What the bootloader of the board in both halves, a Seeed XIAO nRF52840, says about itself. Its disk is called
+    /// XIAO-BOOT or XIAO-SENSE.
+    public static let drive = FlashDrive(name: "XIAO", says: "Seeed XIAO nRF52840")
+    public static let page = URL(string: "https://github.com/MalickBurger/keyboards/actions/workflows/toucan2.yml")!
+    static let workflow = "toucan2.yml", branch = "main"
+
+    public enum Failure: Error, Equatable, CustomStringConvertible {
+        case noFolder, noGH, github(String), neverBuilt, buildFailed, stillBuilding, expired, noFile, notPushed, noCable
+
+        public var description: String {
+            switch self {
+            case .noFolder: "The folder doesn't have the Toucan2's keymap."
+            case .noGH: "GitHub's gh tool wasn't found (looked in /opt/homebrew/bin, /usr/local/bin and ~/.local/bin). Without it, get the two files with Open GitHub below and copy each onto its half."
+            case let .github(why): "GitHub didn't answer as expected:\n\(why)"
+            case .neverBuilt: "GitHub hasn't built the Toucan2's firmware yet. It does when you push the main branch."
+            case .buildFailed: "The firmware didn't build on GitHub. Open GitHub below says why."
+            case .stillBuilding: "GitHub is still building the firmware. Try again in a few minutes."
+            case .expired: "GitHub has deleted this firmware, as it does after a while. Choose Open GitHub below, open the newest run and choose Re-run all jobs. Then update again."
+            case .noFile: "What GitHub built has no firmware in it."
+            case .notPushed: "GitHub's newest firmware isn't of what is in your folder. Commit and push the main branch, then update again."
+            case .noCable: "The Toucan2 is on Bluetooth. Plug the cable into its left half, then update again."
+            }
+        }
+    }
+
+    /// The Toucan2's folder, next to the Piantor's in the repository; nil if it isn't there.
+    public static func folder(userspace: String) -> URL? {
+        let folder = URL(fileURLWithPath: userspace).deletingLastPathComponent().appendingPathComponent("toucan2")
+        return FileManager.default.fileExists(atPath: folder.appendingPathComponent(keymap).path) ? folder : nil
+    }
+
+    static let keymap = "config/toucan.keymap"
+    public static let timing = "config/timing.h"
+
+    /// Every file the firmware is built from, by its path in the folder, in the order of its build (module/CMakeLists.txt).
+    public static func sources(_ folder: URL) -> [String] {
+        ["config", "module"].flatMap { part in
+            ((try? FileManager.default.subpathsOfDirectory(atPath: folder.appendingPathComponent(part).path)) ?? []).map { "\(part)/\($0)" }
+        }.filter { path in
+            var isFolder: ObjCBool = false
+            return !path.split(separator: "/").contains { $0.hasPrefix(".") }
+                && FileManager.default.fileExists(atPath: folder.appendingPathComponent(path).path, isDirectory: &isFolder) && !isFolder.boolValue
+        }.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+    }
+
+    /// The number a firmware built from this folder reports about itself. Nil if a file can't be read.
+    public static func fingerprint(_ folder: URL) -> UInt32? { fingerprint(folder, of: sources(folder)) }
+
+    /// The same for what the right half is built from: ZMK, the keyboard's own parts, and the settings.
+    public static func rightHalf(_ folder: URL) -> UInt32? { fingerprint(folder, of: ["config/toucan.conf", "config/west.yml"]) }
+
+    private static func fingerprint(_ folder: URL, of files: [String]) -> UInt32? {
+        guard !files.isEmpty else { return nil }
+        var lines = ""
+        for file in files {
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(file)) else { return nil }
+            lines += "\(file) \(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())\n"
+        }
+        return SHA256.hash(data: Data(lines.utf8)).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
+    public static var ghPath: String? {
+        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/gh").path]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private struct Run: Decodable {
+        let databaseId: Int
+        let status: String
+        let conclusion: String?
+    }
+
+    /// Gets both halves' firmware into a folder of their own, waiting for GitHub if it is still at it. Fails unless
+    /// they were built from exactly what is in this folder.
+    public static func fetch(_ folder: URL, gh: String? = ghPath, tries: Int = 120, every seconds: Double = 10,
+                             log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> (left: URL, right: URL) {
+        guard let gh else { throw Failure.noGH }
+        guard let wanted = fingerprint(folder) else { throw Failure.noFolder }
+        var built: Run?
+        for _ in 0..<tries where built == nil {
+            log("Asking GitHub for the newest build")
+            let (status, output) = await Firmware.run(gh, ["run", "list", "--workflow", workflow, "--branch", branch, "--limit", "1", "--json", "databaseId,status,conclusion"],
+                                                      in: folder) { _ in }
+            try Task.checkCancellation()
+            guard status == 0, let from = output.firstIndex(of: "["), let to = output.lastIndex(of: "]"),
+                  let runs = try? JSONDecoder().decode([Run].self, from: Data(output[from...to].utf8)) else { throw Failure.github(tail(output)) }
+            guard let run = runs.first else { throw Failure.neverBuilt }
+            if run.status == "completed" {
+                built = run
+            } else {
+                log("GitHub is still building it, which takes about 3 minutes")
+                try await Task.sleep(for: .seconds(seconds))
+            }
+        }
+        guard let built else { throw Failure.stillBuilding }
+        guard built.conclusion == "success" else { throw Failure.buildFailed }
+
+        log("Getting the firmware")
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("toucan2-firmware")
+        try? FileManager.default.removeItem(at: place)  // the last one
+        let names = ["toucan2_left", "toucan2_right"]
+        let (status, output) = await Firmware.run(gh, ["run", "download", String(built.databaseId), "--dir", place.path] + names.flatMap { ["--name", $0] }, in: folder, log: log)
+        try Task.checkCancellation()
+        guard status == 0 else { throw output.contains("no valid artifacts found") ? Failure.expired : .github(tail(output)) }
+        let found = ((try? FileManager.default.subpathsOfDirectory(atPath: place.path)) ?? []).map(place.appendingPathComponent)
+        let file = { (name: String) in found.first { $0.lastPathComponent == name } }
+        guard let left = file("toucan2_left.uf2"), let right = file("toucan2_right.uf2"),
+              let from = file("fingerprint.txt").flatMap({ try? String(contentsOf: $0, encoding: .utf8) }) else { throw Failure.noFile }
+        guard UInt32(from.trimmingCharacters(in: .whitespacesAndNewlines), radix: 16) == wanted else { throw Failure.notPushed }
+        return (left, right)
+    }
+
+    private static func tail(_ output: String) -> String { output.split(separator: "\n").suffix(6).joined(separator: "\n") }
+}

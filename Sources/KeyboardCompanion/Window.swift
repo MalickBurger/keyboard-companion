@@ -37,9 +37,11 @@ enum AppSection: String, CaseIterable, Identifiable {
 /// chosen section beside. The window keeps its size when the section changes.
 struct MainView: View {
     @EnvironmentObject private var model: CompanionModel
-    /// One period and one source for all the stats pages, so they stay put as you move between them.
+    /// One period, source and keyboard for all the stats pages, so they stay put as you move between them.
     @State var period = CountsStore.Period.week
     @State var source = CountsStore.Source.all
+    /// Nil for both keyboards together.
+    @State var board: Keyboard?
     /// Where the pages start, for the preview pictures.
     var mode = HeatmapMode.presses
     var layer = 0
@@ -67,11 +69,11 @@ struct MainView: View {
         case .keymap: KeymapView()
         case .practice: PracticeView()
         case .clipboard: ClipboardView(clipboard: model.clipboard, downloads: model.clipboard.downloads)
-        case .heatmap: HeatmapView(period: $period, source: $source, mode: mode, layer: layer)
-        case .fingers: FingersView(period: $period, source: $source)
-        case .timing: TimingView(period: $period, source: $source)
-        case .rhythm: RhythmView(period: $period, source: $source)
-        case .duplicates: DuplicatesView(period: $period, source: $source)
+        case .heatmap: HeatmapView(period: $period, source: $source, board: $board, mode: mode, layer: layer)
+        case .fingers: FingersView(period: $period, source: $source, board: $board)
+        case .timing: TimingView(period: $period, source: $source, board: $board)
+        case .rhythm: RhythmView(period: $period, source: $source, board: $board)
+        case .duplicates: DuplicatesView(period: $period, source: $source, board: $board)
         case .update: UpdateView()
         case .settings: SettingsView()
         }
@@ -159,61 +161,67 @@ struct PeriodPicker: View {
     var body: some View { Segmented(selection: $period).frame(width: 258) }
 }
 
-/// Whose typing the page shows. `watched`: the page needs counts that only an app collects, so what
-/// the keyboard counted by itself isn't a choice there.
+/// Which typing the page shows: on which keyboard, and at which Mac. `watched`: the page needs counts that only an
+/// app collects, so what the keyboard counted by itself isn't a choice there. `oneBoard`: it is about one keyboard.
 struct SourcePicker: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var source: CountsStore.Source
+    @Binding var board: Keyboard?
     var watched = false
+    var oneBoard = false
 
     var body: some View {
         let _ = model.totalsVersion
-        let choices = model.sources(watched: watched)
-        let shown = model.source(source, watched: watched)
+        let shownBoard = oneBoard ? board ?? .piantor : board
+        let choices = model.sources(of: shownBoard, watched: watched)
+        let shown = model.source(source, of: shownBoard, watched: watched)
         Menu {
+            Picker("Keyboard", selection: Binding(get: { shownBoard }, set: { board = $0 })) {
+                if !oneBoard { Text("Both keyboards").tag(Keyboard?.none) }
+                ForEach(Keyboard.allCases) { Text($0.rawValue).tag(Keyboard?.some($0)) }
+            }
             Picker("Whose typing", selection: Binding(get: { shown }, set: { source = $0 })) {
                 ForEach(choices, id: \.source) { Text($0.title).tag($0.source) }
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
         } label: {
             HStack(spacing: 6) {
-                Text(choices.first { $0.source == shown }?.title ?? "").lineLimit(1)
+                Text("\(shownBoard?.rawValue ?? "Both keyboards") · \(choices.first { $0.source == shown }?.title ?? "")").lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
             }
             .font(.system(size: 12.5))
             .padding(.horizontal, 11)
-            .frame(width: 156, height: 28)
+            .frame(width: 212, height: 28)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.well))
             .contentShape(Rectangle())
         }
+        .pickerStyle(.inline)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Whose typing to show. Your Macs' totals travel with the keyboard, so a Mac is up to date as of when the keyboard was last plugged in there.")
-        .accessibilityLabel("Whose typing")
+        .help("Which keyboard, and whose typing to show. Your Macs' totals travel with each keyboard, so a Mac is up to date as of when that keyboard was last used there.")
+        .accessibilityLabel("Keyboard and whose typing")
     }
 }
 
 extension CompanionModel {
     /// Everything together, this Mac, the others by name, and what the keyboard counted by itself.
-    func sources(watched: Bool) -> [(source: CountsStore.Source, title: String)] {
-        [(.all, "All Macs"), (.here, "This Mac")] + store.macs.map { (.mac($0.id), $0.name) }
-            + (!watched && store.hasAway ? [(.away, "Without the app")] : [])
+    func sources(of board: Keyboard?, watched: Bool) -> [(source: CountsStore.Source, title: String)] {
+        [(.all, "All Macs"), (.here, "This Mac")] + totals(board).macs.map { (.mac($0.id), $0.name) }
+            + (!watched && totals(board).hasAway ? [(.away, "Without the app")] : [])
     }
 
     /// The chosen source where the page has it, else everything.
-    func source(_ chosen: CountsStore.Source, watched: Bool = false) -> CountsStore.Source {
-        sources(watched: watched).contains { $0.source == chosen } ? chosen : .all
+    func source(_ chosen: CountsStore.Source, of board: Keyboard?, watched: Bool = false) -> CountsStore.Source {
+        sources(of: board, watched: watched).contains { $0.source == chosen } ? chosen : .all
     }
 }
 
 /// The keyboard's state in words, for the sidebar and the menu.
 extension CompanionModel {
     var statusColor: Color {
-        switch statusInUse {
+        switch self[inUse].status {
         case .ready: Theme.good
         case .waiting, .outdated: Theme.warning
         case .searching: .secondary
@@ -221,7 +229,7 @@ extension CompanionModel {
     }
 
     var statusTitle: String {
-        switch statusInUse {
+        switch self[inUse].status {
         case let .ready(name): name
         case let .waiting(name): "Found \(name)"
         case .searching: "No keyboard found"
@@ -230,18 +238,19 @@ extension CompanionModel {
     }
 
     var statusLine: String {
-        switch statusInUse {
+        switch self[inUse].status {
         case .ready:
             (["\(Keycodes.layerName(topLayer)) layer"] + (capsWord ? ["Caps Word"] : []) + (recording ? ["Recording"] : [])).joined(separator: " · ")
-        case .waiting: isToucanInUse ? "It answers once you type on this Mac with it." : "Waiting for it to answer. If this stays, update its firmware."
+        case .waiting: inUse == .toucan ? "It answers once you type on this Mac with it." : "Waiting for it to answer. If this stays, update its firmware."
         case .searching: "Plug in the Piantor, or connect the Toucan2."
         case .outdated: "Typing works. The popup and totals wait for the update."
         }
     }
 
     /// Something for the keyboard is ready in the keymap folder, or its firmware is too old.
-    var needsFirmware: Bool {
-        if case .outdated = status { return true }
-        return firmwareMatch == .different
+    var needsFirmware: Bool { Keyboard.allCases.contains(where: needsFirmware) }
+    func needsFirmware(_ board: Keyboard) -> Bool {
+        if case .outdated = self[board].status { return true }
+        return firmwareMatch(board) == .different
     }
 }
