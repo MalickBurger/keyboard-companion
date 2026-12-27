@@ -47,6 +47,9 @@ public final class CountsStore {
         var away: [String: Day]?
         /// The last batch of away totals saved, so a batch whose clear was lost isn't added twice.
         var lastAwayBatch: UInt32?
+        /// What was in it. The keyboard may lose power before it has stored that the batch was
+        /// cleared, and count on from there.
+        var lastAway: Day?
         /// The tapping term of each dual-role position, as the keyboard last reported it.
         var terms: [String: Int]?
         /// The modifier shortcuts and combos the keyboard last listed (counts left at 0).
@@ -103,10 +106,14 @@ public final class CountsStore {
         var day: String
         var before: [String: Int] = [:]
         var bandsBefore: [Int]?
+        /// What it changed to: what the key types, after its tapping term if this is about that.
+        var to: String?
+        /// The whole day is from before the change.
+        var whole: Bool?
 
         /// The part of a day's count that came after the change.
         func after(_ n: Int, _ kind: String, on day: String) -> Int {
-            day < self.day ? 0 : day == self.day ? max(0, n - before[kind, default: 0]) : n
+            day < self.day || day == self.day && whole == true ? 0 : day == self.day ? max(0, n - before[kind, default: 0]) : n
         }
     }
 
@@ -175,7 +182,7 @@ public final class CountsStore {
             self.file.keysFrom?[Self.name(layer, at)] = Restart(day: day, before: [
                 "presses": count(here?.presses), "holds": count(here?.holds), "mistakes": count(here?.mistakes),
                 "awayPresses": count(away?.presses), "awayHolds": count(away?.holds),
-            ].filter { $0.value > 0 })
+            ].filter { $0.value > 0 }, to: Keycodes.label(keymap[layer][at]).main)
         }
         if let old = file.keymap, file.keymapCols == cols {
             for (layer, codes) in keymap.enumerated() {
@@ -183,7 +190,7 @@ public final class CountsStore {
                     let was = layer < old.count && at < old[layer].count ? old[layer][at] : 0
                     guard Keycodes.label(was).main != Keycodes.label(code).main else { continue }
                     restart(layer, at, today)
-                    if layer == 0, file.terms?[String(at)] != nil { restartTiming(at, on: today) }
+                    if layer == 0, let ms = file.terms?[String(at)] { restartTiming(at, to: ms, of: keymap, on: today) }
                 }
             }
         } else if file.keymap == nil, let day = file.mistakesSince, Layout.symbolLayer < keymap.count {
@@ -207,13 +214,14 @@ public final class CountsStore {
         }
     }
 
-    private func restartTiming(_ at: Int, on day: String) {
+    private func restartTiming(_ at: Int, to ms: Int, of keymap: [[UInt16]]?, on day: String) {
+        let key = keymap?.first.flatMap { at < $0.count ? Keycodes.label($0[at]).main : nil } ?? ""
         let today = file.days[day]
         let count = { (counts: [String: [Int]]?) in counts?["0"].flatMap { at < $0.count ? $0[at] : nil } ?? 0 }
         file.termsFrom = file.termsFrom ?? [:]
         file.termsFrom?[String(at)] = Restart(day: day, before: [
             "holds": count(today?.holds), "back": count(today?.heldThenBackspace), "alone": count(today?.heldAlone),
-        ].filter { $0.value > 0 }, bandsBefore: today?.taps?[String(at)])
+        ].filter { $0.value > 0 }, bandsBefore: today?.taps?[String(at)], to: "\(ms) \(key)")
     }
 
     public static func dayKey(_ date: Date, calendar: Calendar = .current) -> String {
@@ -236,7 +244,7 @@ public final class CountsStore {
     public func add(_ c: CollectedTotals, on date: Date = Date(), calendar: Calendar = .current) {
         let key = Self.dayKey(date, calendar: calendar)
         for (at, ms) in c.terms {
-            if let old = file.terms?[String(at)], old != ms { restartTiming(at, on: key) }
+            if let old = file.terms?[String(at)], old != ms { restartTiming(at, to: ms, of: file.keymap, on: key) }
         }
         var day = Self.merged(file.days[key] ?? Day(), c.presses.map { $0.map(Int.init) }, c.holds.map { $0.map(Int.init) })
         func addLayers(_ into: [String: [Int]]?, _ counts: [[UInt16]]) -> [String: [Int]]? {
@@ -273,7 +281,9 @@ public final class CountsStore {
         }
         if file.countedSince == nil, !c.routes.isEmpty || !c.sameFinger.isEmpty { file.countedSince = key }
         if !c.routes.isEmpty {
-            file.routeList = c.routes.map { RouteUse(kind: $0.kind, mods: $0.mods, key: $0.key, result: $0.result, count: 0) }
+            if c.routesInAll == nil || c.routesInAll == c.routes.count {  // else part of the answers got lost
+                file.routeList = c.routes.map { RouteUse(kind: $0.kind, mods: $0.mods, key: $0.key, result: $0.result, count: 0) }
+            }
             var used = day.routes ?? [:]
             for route in c.routes where route.count > 0 { used[route.id, default: 0] += route.count }
             if !used.isEmpty { day.routes = used }
@@ -295,13 +305,16 @@ public final class CountsStore {
     /// keyboard must then keep them.
     @discardableResult
     public func addAway(batch: UInt32, presses: [[UInt32]], holds: [[UInt32]], on date: Date = Date()) -> Bool {
-        guard !wasSaved(awayBatch: batch) else { return true }
+        let (presses, holds) = (presses.map { $0.map(Int.init) }, holds.map { $0.map(Int.init) })
+        guard !wasSaved(awayBatch: batch, total: (presses + holds).joined().reduce(0, +)) else { return true }
         let before = file
         let key = Self.dayKey(date)
         var away = file.away ?? [:]
-        away[key] = Self.merged(away[key] ?? Day(), presses.map { $0.map(Int.init) }, holds.map { $0.map(Int.init) })
+        let last = file.lastAwayBatch == batch ? file.lastAway : nil
+        away[key] = Self.merged(away[key] ?? Day(), Self.more(presses, than: last?.presses), Self.more(holds, than: last?.holds))
         file.away = away
         file.lastAwayBatch = batch
+        file.lastAway = Self.merged(Day(), presses, holds)
         guard save() else {
             file = before
             return false
@@ -309,7 +322,19 @@ public final class CountsStore {
         return true
     }
 
-    public func wasSaved(awayBatch batch: UInt32) -> Bool { file.lastAwayBatch == batch }
+    /// Whether there is nothing in this batch that isn't here yet.
+    public func wasSaved(awayBatch batch: UInt32, total: Int = 0) -> Bool {
+        guard file.lastAwayBatch == batch else { return false }
+        guard let last = file.lastAway else { return true }
+        return total <= [last.presses, last.holds].flatMap(\.values).joined().reduce(0, +)
+    }
+
+    private static func more(_ counts: [[Int]], than saved: [String: [Int]]?) -> [[Int]] {
+        counts.enumerated().map { layer, row in
+            let had = saved?[String(layer)] ?? []
+            return row.enumerated().map { at, n in max(0, n - (at < had.count ? had[at] : 0)) }
+        }
+    }
 
     public var hasAway: Bool { !(file.away ?? [:]).isEmpty || others.values.contains { !$0.away.isEmpty } }
 
@@ -492,8 +517,11 @@ public final class CountsStore {
         part(file.days, away: file.away ?? [:], keysFrom: file.keysFrom, termsFrom: file.termsFrom, countedSince: file.countedSince, mistakesSince: file.mistakesSince, picked: source == .here)
         for (key, other) in others {
             // A change this Mac noticed first: whatever the other one had counted by then is from before it.
+            // What the other one says comes first, unless that is about an earlier change of the same key.
             func known(_ theirs: [String: Restart]?, _ mine: [String: Restart]?) -> [String: Restart] {
-                (mine ?? [:]).mapValues { Restart(day: $0.day) }.merging(theirs ?? [:]) { $1 }
+                (mine ?? [:]).mapValues { Restart(day: $0.day, to: $0.to, whole: true) }.merging(theirs ?? [:]) { mine, theirs in
+                    theirs.to == mine.to || theirs.day > mine.day ? theirs : mine
+                }
             }
             part(other.days, away: other.away, keysFrom: known(other.title?.keysFrom, file.keysFrom), termsFrom: known(other.title?.termsFrom, file.termsFrom),
                  countedSince: other.title?.countedSince, mistakesSince: other.title?.mistakesSince, picked: UInt32(key).map { source == .mac($0) } ?? false)
@@ -580,7 +608,7 @@ public final class CountsStore {
         for part in parts(source) where !part.away {
             let from = part.termsFrom[String(at)]
             for (key, day) in part.days where wanted?.contains(key) ?? true {
-                if let from, key < from.day { continue }
+                if let from, key < from.day || key == from.day && from.whole == true { continue }
                 let count = { (counts: [String: [Int]]?, kind: String) -> Int in
                     let n = counts?["0"].flatMap { at < $0.count ? $0[at] : nil } ?? 0
                     return from?.after(n, kind, on: key) ?? n

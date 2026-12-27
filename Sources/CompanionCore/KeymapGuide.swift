@@ -185,14 +185,14 @@ public enum KeymapGuide {
         }
         if let command = commandThumb(base: base, keys: keys, cols: cols), base.contains(0x19) {
             let name = Keycodes.basic(UInt8(base[at(command)] & 0xFF)).main
-            tips.append(HowTo(title: "Paste an earlier copy", steps: "Hold \(name), press V and keep it down: your last copies appear on the right-hand keys. Let go of \(name) and tap one to paste it. If you know the key, you needn't wait for them to appear. Letting go of V without a tap pastes the newest. With them showing, tap Space for plain text, or Num to search everything you copied. The Clipboard page switches it on."))
+            tips.append(HowTo(title: "Paste an earlier copy", steps: "Hold \(name), press V and keep it down: your last copies appear on the right-hand keys. Let go of \(name) and tap one to paste it. If you know the key, you needn't wait for them to appear. Letting go of V without a tap pastes the newest. With them showing, tap Space for plain text, or Num to search everything you copied. The Clipboard page switches it on, and can put your newest download on one of the keys."))
         } else if let paste = long.first(where: { $0.action == "paste" }) {
             tips.append(HowTo(title: "Paste an earlier copy", steps: "Hold \(paste.letter) and your last copies appear on the right-hand keys: tap one to paste it. Letting go without a tap pastes the newest. Tap Space first for plain text, or Num to search everything you copied. The Clipboard page switches it on."))
         }
 
         if let command = commandThumb(base: base, keys: keys, cols: cols), base.contains(0x0A) {
             let name = Keycodes.basic(UInt8(base[at(command)] & 0xFF)).main
-            tips.append(HowTo(title: "Screenshot", steps: "Hold \(name) and tap G, then drag over what you want to show. For a whole window press Space and click it; Esc calls it off. It is on the clipboard, so \(name) and V pastes it. In a terminal that pastes the path of a file with the picture, also when the terminal is connected to another machine."))
+            tips.append(HowTo(title: "Screenshot", steps: "Hold \(name) and tap G, let go of both, then drag over what you want to show; Esc calls it off. For the window in front tap G twice before you let go of \(name); macOS asks once whether the app may. It is on the clipboard, so \(name) and V pastes it. In a terminal that pastes the path of a file with the picture, also when the terminal is connected to another machine."))
         }
 
         let find = { (wanted: UInt16) -> (layer: Int, key: PhysicalKey)? in
@@ -225,7 +225,17 @@ public enum KeymapGuide {
         return tips
     }
 
+    /// The steps for keys pressed together whose name doesn't say enough, for whichever of them keymap.c has.
+    public static func howTos(combos: [Shortcut]) -> [HowTo] {
+        combos.filter { $0.result == "Waiting Claude" }.map {
+            HowTo(title: $0.result, steps: "Press \($0.keys.replacingOccurrences(of: " + ", with: " and ")) together to open the conversation in Claude's app that has waited longest, and again for the next. One waits when it asks you something, or has finished and you haven't looked at it since. The number beside the keyboard in the menu bar is how many wait.")
+        }
+    }
+
     // MARK: Reading keymap.c
+
+    /// What Option + Backspace does, for a shortcut that types it.
+    static let deleteWord = "Delete word"
 
     static let names: [String: String] = [
         "COMM": ",", "DOT": ".", "SLSH": "/", "SCLN": ";", "QUOT": "'", "GRV": "`", "MINS": "-", "EQL": "=",
@@ -246,6 +256,9 @@ public enum KeymapGuide {
         let code = text.trimmingCharacters(in: .whitespaces)
         if code == "CW_TOGG" { return "Caps Word" }
         if code == "PREV_APP" { return "Previous app" }
+        if code == "NEXT_WAITING" { return "Waiting Claude" }
+        if code == "A(KC_BSPC)" { return deleteWord }
+        if code == "NAV_BS" { return "⌫" }
         if code.hasPrefix("LSFT("), code.hasSuffix(")") {
             let inner = name(ofSource: String(code.dropFirst(5).dropLast()))
             return ["9": "(", "0": ")"][inner] ?? "⇧\(inner)"
@@ -275,7 +288,7 @@ public enum KeymapGuide {
             combos.append(Shortcut(keys: keys, result: self.name(ofSource: String(result))))
         }
         var overrides: [Shortcut] = []
-        let over = try! Regex(#"ko_make_with_layers_negmods_and_options\(\s*(\w+)\s*,\s*(\w+)\s*,\s*((?:[^,()]|\([^)]*\))+?)\s*,"#)
+        let over = try! Regex(#"=\s*ko_make_(?:with_layers_negmods_and_options|when)\(\s*(\w+)\s*,\s*(\w+)\s*,\s*((?:[^,()]|\([^)]*\))+?)\s*,"#)
         for match in text.matches(of: over) {
             guard let mask = match.output[1].substring, let key = match.output[2].substring,
                   let result = match.output[3].substring else { continue }

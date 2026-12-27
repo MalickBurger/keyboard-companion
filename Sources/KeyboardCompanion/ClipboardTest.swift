@@ -138,6 +138,55 @@ enum ClipboardTest {
         model.put(files)
         let back = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
         check(back?.map(\.path) == ["/tmp/a b.txt", "/tmp/c.txt"], "and come back as files another app can paste")
+        try? FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        let file = shelf.appendingPathComponent("a report.txt")
+        try? Data("draft".utf8).write(to: file)
+        let byNumber = CFURLCreateFileReferenceURL(nil, file as CFURL, nil).map { CFURLGetString($0.takeRetainedValue()) as String } ?? "-"
+        board.clearContents()
+        let fromFinder = NSPasteboardItem()
+        fromFinder.setString(byNumber, forType: .fileURL)  // Finder names a file by its number on the disk
+        board.writeObjects([fromFinder])
+        model.look()
+        try? FileManager.default.removeItem(at: file)
+        try? Data("final".utf8).write(to: file)  // as most apps save: a new file in its place
+        check(byNumber.hasPrefix("file:///.file/id=") && model.history.recent.first?.fileNames == ["a report.txt"], "a file from Finder is still known by its name after it was saved again")
+
+        var front = "Browser"
+        model.frontApp = { front }
+        model.frontAppChanged()
+        board.clearContents()
+        board.setString("copied on the way out", forType: .string)
+        front = "Terminal"
+        model.frontAppChanged()
+        check(model.history.recent.first?.app == "Browser", "a copy from just before you switch to another app is named after the one it came from")
+        copy("copied there")
+        check(model.history.recent.first?.app == "Terminal", "and the next one after the other")
+
+        // Copies that come at a bad moment, between two looks at the clipboard.
+        board.clearContents()
+        model.look()
+        board.setString("written late", forType: .string)
+        model.look()
+        check(words().first == "written late", "a copy is kept when it is written a moment after the clipboard was emptied")
+        board.declareTypes([.string], owner: nil)
+        model.look()
+        board.setString("named first", forType: .string)
+        model.look()
+        check(words().first == "named first", "or after its types were named")
+        pasted = []
+        model.pickerChanged(open: true, plain: false)
+        board.clearContents()
+        board.setString("copied while V is down", forType: .string)
+        model.pickerKey(position: at(.recent(1)), cols: cols)
+        spin(0.3)
+        model.pickerChanged(open: false, plain: false)
+        check(pasted.count == 1 && words().contains("copied while V is down"), "and so is one from just before you pick another")
+        copy(String(repeating: "iVBORw0KGgoAAAANSUhEUgAAB9AAAAZKCAYAAAD0", count: 200_000))
+        let began = Date()
+        for _ in 0..<5 { model.look() }
+        let each = Date().timeIntervalSince(began) / 5
+        check(each < 0.05, String(format: "8 MB without a space takes %.0f ms to look at", each * 1000))
+        model.remove(model.history.recent[0])
 
         // Pictures and terminals. The files go to a folder of the test's own, and nothing to a machine.
         let parcels = shelf.appendingPathComponent("pictures")
@@ -193,12 +242,12 @@ enum ClipboardTest {
         spin(0.2)
         check(pasted.count == 1 && pasted[0].hasPrefix("/tmp/keyboard-companion-") && pasted[0].hasSuffix(".png "), "on another machine, the path there is pasted at once")
         check(sent.all.count == 1 && sent.all[0].bytes == pixels.count && sent.all[0].path + " " == pasted[0] && sent.all[0].host == "me@box", "and the picture is sent to that very path")
-        check(news == [.sending("box"), .sent("box")] && inFolder() == written, "you see where it goes, and nothing of it stays here")
+        check(news == [.sending(.picture, to: "box"), .sent(.picture, to: "box")] && inFolder() == written, "you see where it goes, and nothing of it stays here")
         sent.trouble = "it wants a password"
         spin(0.6)
         enterV()
         spin(0.2)
-        check(news.last == .failed("box", why: "it wants a password") && inFolder() == written, "or that it didn't get there")
+        check(news.last == .failed(.picture, to: "box", why: "it wants a password") && inFolder() == written, "or that it didn't get there")
         sent.trouble = nil
         spin(0.6)
         // An older picture from the keys; words are left as they are.
@@ -214,6 +263,13 @@ enum ClipboardTest {
         spin(0.3)
         show.pickerChanged(open: false, plain: false)
         check(pasted.count == 2 && pasted[0].hasPrefix("/tmp/keyboard-companion-") && pasted[1] == "words", "an earlier picture picked with its key goes the same way")
+        show.pickerChanged(open: true, plain: false)
+        board.clearContents()
+        board.setString("copied while V is down", forType: .string)
+        show.pickerKey(position: at(.recent(1)), cols: cols)
+        spin(0.8)
+        show.pickerChanged(open: false, plain: false)
+        check(show.history.recent.contains { $0.text == "copied while V is down" }, "and what was copied just before that is kept")
         // The keyboard was told of a picture, and then something else was copied.
         grab()
         board.clearContents()
@@ -228,7 +284,76 @@ enum ClipboardTest {
         enterV()
         spin(0.3)
         check(pasted == ["picture"], "with nothing known about the window, it is an ordinary paste")
+        // Files copied in Finder. The test's own, in a folder of its own.
+        let desk = shelf.appendingPathComponent("desk")
+        try? FileManager.default.createDirectory(at: desk.appendingPathComponent("Holiday photos"), withIntermediateDirectories: true)
+        let report = desk.appendingPathComponent("Résumé (it's final).pdf"), table = desk.appendingPathComponent("table.csv"), nothing = desk.appendingPathComponent("empty.txt"), huge = desk.appendingPathComponent("huge.mov")
+        try? Data(repeating: 1, count: 300).write(to: report)
+        try? Data(repeating: 2, count: 20).write(to: table)
+        try? Data().write(to: nothing)
+        FileManager.default.createFile(atPath: huge.path, contents: nil)
+        try? FileHandle(forWritingTo: huge).truncate(atOffset: UInt64(Pictures.most) + 1)  // takes no room on the disk
+        func pick(_ files: URL...) {
+            board.clearContents()
+            board.writeObjects(files.map { $0 as NSURL })
+            show.look()
+            pasted = []
+            sent.all = []
+            news = []
+        }
+        terminal = false
         place = .thisMac
+        pick(table)
+        check(!show.takesPaste, "outside a terminal a file is pasted by the keyboard, as ever")
+        terminal = true
+        show.frontAppChanged()
+        check(show.takesPaste, "in a terminal the paste of a file is the app's")
+        enterV()
+        spin(0.8)
+        check(pasted == [table.path + " "] && sent.all.isEmpty && inFolder() == written, "on this Mac a file's own path is pasted, and nothing is copied")
+        check(board.string(forType: .fileURL).map { URL(string: $0)?.path } == table.path && show.history.recent.first?.kind == .files, "afterwards the file is on the clipboard again")
+        pick(report, table, desk.appendingPathComponent("Holiday photos"))
+        enterV()
+        spin(0.8)
+        let here = desk.path
+        check(pasted == ["'\(here)/Résumé (it'\\''s final).pdf' \(here)/table.csv '\(here)/Holiday photos' "], "several are pasted next to each other, folders too, quoted where the shell needs it: \(pasted)")
+        check(pictures.paste(for: Clip(items: [[Clip.file: URL(fileURLWithPath: "/tmp/a\nrm b").dataRepresentation]])!) == .asItIs, "a name with a line break in it is left alone")
+        place = .machine(Terminals.Login(host: "me@box"))
+        pick(table)
+        enterV()
+        spin(0.8)
+        check(pasted.count == 1 && pasted[0].wholeMatch(of: #/\/tmp\/keyboard-companion-[0-9a-f]{8}-table\.csv /#) != nil, "on another machine it is the path there, which ends in the file's own name: \(pasted)")
+        check(sent.all.count == 1 && sent.all[0].bytes == 20 && sent.all[0].path + " " == pasted.first && news == [.sending(.file("table.csv"), to: "box"), .sent(.file("table.csv"), to: "box")], "the file is sent to that very path, and you see where it goes")
+        check(FileManager.default.fileExists(atPath: table.path) && inFolder() == written, "yours stays where it is")
+        pick(report, nothing)
+        enterV()
+        spin(0.8)
+        check(sent.all.map(\.bytes) == [300, 0] && sent.all.map(\.path).joined(separator: " ") + " " == pasted.first && sent.all.first?.path.hasSuffix("-Resume_it_s_final_.pdf") == true, "several all go, in plain letters: \(sent.all.map(\.path))")
+        check(news == [.sending(.files(2), to: "box"), .sent(.files(2), to: "box")] && news.last?.text == "2 files are on box", "with one note for all of them")
+        sent.trouble = "no answer"
+        pick(report, table)
+        enterV()
+        spin(0.8)
+        check(sent.all.count == 1 && news.last?.text == "The 2 files didn't all reach box: no answer", "one that doesn't get there stops the rest")
+        sent.trouble = nil
+        for (files, why) in [([table, desk.appendingPathComponent("Holiday photos")], "Nothing was sent: Holiday photos is a folder"), ([huge], "Nothing was sent: huge.mov is over 100 MB"),
+                             ([desk.appendingPathComponent("gone.txt")], "Nothing was sent: gone.txt isn't there any more"), (Array(repeating: table, count: 21), "Nothing was sent: 20 files at a time is the most")] {
+            board.clearContents()
+            board.writeObjects(files.map { $0 as NSURL })
+            show.look()
+            pasted = []
+            sent.all = []
+            news = []
+            enterV()
+            spin(0.8)
+            check(pasted.isEmpty && sent.all.isEmpty && news.map(\.text) == [why], "\(why): \(news.map(\.text)), \(pasted)")
+        }
+        check(board.pasteboardItems?.count == 21, "and the copy stays on the clipboard")
+        check(Pictures.isOurs("keyboard-companion-0123abcd-table.csv") && !Pictures.isOurs("keyboard-companion-0123abcd-a b.csv") && !Pictures.isOurs("keyboard-companion-table.csv"), "a sent file is known by its name")
+        let long = Pictures.name(for: String(repeating: "long", count: 60) + ".tar.gz")
+        check(long.count < 110 && long.hasSuffix(".gz") && Pictures.isOurs(long) && Pictures.isOurs(Pictures.name(for: "'; rm -rf ~ #.sh")) && Pictures.isOurs(Pictures.name(for: "")), "whatever a file is called, its name there is short and plain")
+        place = .thisMac
+        grab()
         pictures.setOn(false)
         check(!show.takesPaste, "switched off, the keyboard pastes")
         pictures.setOn(true)
@@ -242,6 +367,46 @@ enum ClipboardTest {
         }
         pictures.tidy()
         check(inFolder() == (written + [foreign.lastPathComponent]).sorted(), "yesterday's pictures are deleted, and nobody else's files")
+        let brief = parcels.appendingPathComponent("keyboard-companion-89abcdef.png")
+        try? Data([1]).write(to: brief)
+        let restarted = Pictures(folder: parcels.path, kept: 1, on: true)
+        spin(1.5)
+        check(!FileManager.default.fileExists(atPath: brief.path) && restarted.isOn && FileManager.default.fileExists(atPath: foreign.path), "one from before a restart goes when its day is over")
+
+        // What another machine is asked to do, done here in a folder of the test's own.
+        // A link, as /tmp is on a Mac.
+        try? FileManager.default.createSymbolicLink(atPath: shelf.appendingPathComponent("there").path, withDestinationPath: "behind")
+        try? FileManager.default.createDirectory(at: shelf.appendingPathComponent("behind"), withIntermediateDirectories: true)
+        let there = shelf.appendingPathComponent("there"), whole = Data(repeating: 7, count: 200_000)
+        func receive(_ name: String, _ arrives: Data, of bytes: Int = 200_000) -> Bool {
+            let shell = Process(), input = Pipe()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", Pictures.command(for: there.appendingPathComponent(name).path, bytes: bytes, at: Terminals.Login(host: "box")).last!]
+            shell.standardInput = input
+            shell.standardError = FileHandle.nullDevice
+            try? shell.run()
+            try? input.fileHandleForWriting.write(contentsOf: arrives)
+            try? input.fileHandleForWriting.close()
+            shell.waitUntilExit()
+            return shell.terminationStatus == 0
+        }
+        for name in ["keyboard-companion-holidays.png", "keyboard-companion-0123abcd.jpg", "keyboard-companion-0123abce.png.part", "keyboard-companion-0123abcf-notes.txt", "keyboard-companion-0123abd0-notes.txt.part"] {
+            let file = there.appendingPathComponent(name)
+            try? Data([1]).write(to: file)
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * Pictures.kept)], ofItemAtPath: file.path)
+        }
+        let cut = receive("keyboard-companion-00000001.png", whole.prefix(60_000)), left = ((try? FileManager.default.contentsOfDirectory(atPath: there.path)) ?? []).count
+        check(!cut && left == 5, "on another machine a picture that is cut off leaves nothing behind")
+        check(receive("keyboard-companion-00000002.png", whole) && (try? FileManager.default.contentsOfDirectory(atPath: there.path).sorted()) == ["keyboard-companion-00000002.png", "keyboard-companion-holidays.png"]
+              && (try? Data(contentsOf: there.appendingPathComponent("keyboard-companion-00000002.png"))) == whole, "a whole one arrives, and takes away ours from the day before, and only those")
+        check(receive("keyboard-companion-00000003-empty.txt", Data(), of: 0) && FileManager.default.fileExists(atPath: there.appendingPathComponent("keyboard-companion-00000003-empty.txt").path), "an empty file arrives too")
+        let asked = Pictures.command(for: "/tmp/x.png", bytes: 1, at: Terminals.Login(options: ["-o", "RemoteCommand=tmux"], host: "box")), trial = Process(), complaint = Pipe()
+        trial.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        trial.arguments = ["-F", "none", "-o", "ProxyCommand=/usr/bin/false"] + asked  // connects to nothing
+        trial.standardInput = FileHandle.nullDevice
+        trial.standardError = complaint
+        try? trial.run()
+        check(!String(decoding: complaint.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("Cannot execute"), "a command the terminal's own ssh was told to run isn't in the way")
         let words31 = { (key: Int, modifiers: Int, on: Bool) in ["31": ["enabled": on, "value": ["parameters": [52, key, modifiers]]]] as [String: Any] }
         check(ScreenshotShortcut.isSet(in: nil) && ScreenshotShortcut.isSet(in: ["30": [:]]) && ScreenshotShortcut.isSet(in: words31(21, 1441792, true)), "the Mac's own screenshot shortcut is recognised")
         check(!ScreenshotShortcut.isSet(in: words31(34, 1572864, true)) && !ScreenshotShortcut.isSet(in: words31(21, 1441792, false)), "and so is one that was changed or switched off")
@@ -295,8 +460,86 @@ enum ClipboardTest {
         key(esc)
         spin(0.4)
         check(model.searchPanel == nil && pasted.count == 2 && forgotten == 1, "Esc closes it, pastes nothing and tells the keyboard")
+        model.openSearch(shown: false)
+        let first = model.searchPanel
+        model.openSearch(shown: false)
+        first?.resignKey()  // as macOS tells the old window when it goes
+        check(first !== model.searchPanel && model.searchPanel != nil && forgotten == 1, "opened again while it is open, the keyboard still waits for the paste")
+        key(esc)
 
-        // On disk: a refused key, clearing and switching off.
+        // The newest download, on the last of the recent keys. In a folder of the test's own.
+        let folder = shelf.appendingPathComponent("Downloads")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func arrives(_ name: String, _ content: String = "x") {
+            try? Data(content.utf8).write(to: folder.appendingPathComponent(name))
+            spin(0.02)
+        }
+        let download = NewestDownload(folder: folder, on: false)
+        let loader = ClipboardModel(pasteboard: board, downloads: download, on: true)
+        var landed: [String?] = []
+        var unpressed = 0
+        func onBoard() -> String? { (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first?.lastPathComponent }
+        loader.pressPaste = { landed.append(onBoard()) }
+        loader.forgetPaste = { unpressed += 1 }
+        func tapLast(after wait: Double = 0.35) {
+            loader.pickerChanged(open: true, plain: false)
+            spin(wait)
+            loader.pickerKey(position: at(ClipboardKeys.download), cols: cols)
+            spin(0.3)
+        }
+        func letGo() { loader.pickerChanged(open: false, plain: false) }
+        arrives("old.pdf")
+        tapLast()
+        check(loader.picker?.download == nil && landed.isEmpty && unpressed == 0, "the last key is the tenth copy's while the newest download is switched off")
+        letGo()
+        download.setOn(true)
+        arrives("report.pdf"); arrives(".hidden"); arrives("film.mp4.crdownload"); arrives("held.zip", "")
+        tapLast()
+        if case let .file(newest)? = loader.picker?.download { check(newest.clip.fileNames == ["report.pdf"] && abs(newest.addedAt.timeIntervalSinceNow) < 5, "the popup shows the newest download; hidden, unfinished and empty files are passed over") } else { check(false, "the popup shows the newest download") }
+        check(landed == ["report.pdf"] && board.string(forType: .string) == "report.pdf", "a tap pastes it as Finder would have copied it")
+        check(loader.picker?.tapped == [ClipboardKeys.download], "and it counts as a choice")
+        letGo()
+        check(loader.history.recent.first?.fileNames == ["report.pdf"], "it is the newest copy after that")
+        arrives("photo.jpg")
+        tapLast(after: 0)
+        letGo()
+        check(landed == ["report.pdf", "photo.jpg"], "tapped before the popup shows, it is the one that has just arrived")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+        tapLast()
+        check(loader.picker?.download == .nothing && landed.count == 2, "an empty folder says so, and nothing is pasted")
+        letGo()
+        try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        tapLast()
+        check(loader.picker?.download == .denied && download.isDenied && landed.count == 2, "a folder the app may not look in says so")
+        letGo()
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        arrives("later.txt")
+        tapLast()
+        check(!download.isDenied && landed.last == "later.txt", "and works once it may")
+        letGo()
+        loader.quitForTest()
+
+        // On disk: copies deleted while macOS is still asking for the key.
+        for (name, delete) in [("cleared", { $0.clear() }), ("switched", { $0.setOnForTest(false); $0.setOnForTest(true) })] as [(String, (ClipboardModel) -> Void)] {
+            let earlier = start(name)
+            for text in ["old one", "old two"] {
+                board.clearContents()
+                board.setString(text, forType: .string)
+                earlier.look()
+            }
+            earlier.pin(earlier.history.recent[0])
+            earlier.quitForTest()
+            let gate = DispatchSemaphore(value: 0)
+            let asking = start(name) { gate.wait(); gate.signal(); return true }
+            delete(asking)
+            gate.signal()
+            spin(0.3)
+            asking.finishSaving()
+            check(asking.history.recent.isEmpty && saved(name) == 0 && asking.history.pinned[0]?.text == "old two", "copies \(name == "cleared" ? "cleared" : "switched off") while macOS asks for the key stay deleted")
+            asking.quitForTest()
+        }
+
+        // A refused key, clearing and switching off.
         let count = 3
         let seed = start("locked")
         for n in 1...count {
@@ -341,6 +584,8 @@ enum ClipboardTest {
         off.setOnForTest(true)
         spin(0.2)
         check(off.history.pinned.compactMap { $0?.text } == ["two"], "and the pin is there when it is on again")
+        OpenerTest.run(in: shelf, check: check, spin: spin)
+        WaitingTest.run(in: shelf, check: check)
         print(failed == 0 ? "clipboard test: all passed" : "clipboard test: \(failed) failed")
         if failed > 0 { exit(1) }
     }

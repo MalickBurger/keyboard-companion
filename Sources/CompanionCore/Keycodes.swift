@@ -177,6 +177,7 @@ public enum Keycodes {
         case 0x7E47: return KeyLabel("⌫", sub: "line", kind: .special)
         case 0x7E48: return KeyLabel("select", sub: "word", kind: .special)
         case 0x7E49: return KeyLabel("previous", sub: "app", kind: .special)
+        case 0x7E4A: return KeyLabel("waiting", sub: "Claude", kind: .special)
         case 0x701D: return KeyLabel("⌘⌃", sub: "swap", kind: .special)
         case 0x7C73: return KeyLabel("CAPS", sub: "word", kind: .special)
         case 0x7C79: return KeyLabel("repeat", kind: .special)

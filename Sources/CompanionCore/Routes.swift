@@ -58,7 +58,7 @@ public enum Routes {
             let label = Keycodes.label(route.result)
             let count = uses[route.id, default: 0]
             guard route.kind != 0 else {
-                return Named(how: "\(glyphs(mods: route.mods)) \(Keycodes.label(route.key).main)", result: label.main, count: count)
+                return Named(how: "\(glyphs(mods: route.mods)) \(Keycodes.label(route.key).main)", result: route.result == 0x042A ? KeymapGuide.deleteWord : label.main, count: count)
             }
             defer { comboIndex += 1 }
             let known = comboIndex < combos.count ? combos[comboIndex] : nil

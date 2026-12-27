@@ -71,6 +71,9 @@ public final class ClipboardStore: @unchecked Sendable {
     private var order: [UUID] = []
     private var savedPins: [Clip?] = []
     private var hadTrouble = false
+    /// There was a key, but it opened nothing.
+    private var wrongKey = false
+    private struct WrongKey: Error {}
 
     public init(folder: URL, oldPins: URL? = nil, key: @escaping @Sendable () throws -> SymmetricKey) {
         self.folder = folder
@@ -110,17 +113,25 @@ public final class ClipboardStore: @unchecked Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    /// Everything saved, the copies newest first. Throws when the key is refused; then nothing was
-    /// read and nothing is lost. A file that can't be read is left alone and left out.
+    /// Everything saved, the copies newest first. Throws when the key is refused or the wrong one;
+    /// then nothing was read and nothing is lost. A file that can't be read is left alone and left out.
     public func load() throws -> Saved {
         try queue.sync {
             let files = files
             // Without anything to open, macOS needn't ask for anything.
             if !files.isEmpty || exists(pins) { _ = try unlocked() }
             let clips = files.compactMap { try? open(Clip.self, at: $0) }
+            let opened = try? open([Clip?].self, at: pins)
+            // Neither a copy nor the pins open: then it is the wrong key. Going on from nothing would delete them all.
+            if clips.isEmpty, opened == nil, !files.isEmpty || exists(pins) {
+                key = nil  // "Try again" asks for it anew
+                wrongKey = true
+                throw WrongKey()
+            }
+            wrongKey = false
             order = (try? Data(contentsOf: list)).flatMap { try? JSONDecoder().decode([UUID].self, from: $0) } ?? []
             saved = Set(clips.map(\.id))
-            savedPins = (try? open([Clip?].self, at: pins)) ?? []
+            savedPins = opened ?? []
             var pinned = savedPins
             if !exists(pins), let oldPins, let data = try? Data(contentsOf: oldPins) { pinned = (try? JSONDecoder().decode([Clip?].self, from: data)) ?? [] }
             // One that isn't in the list was saved just before the app was cut off, so it is newer.
@@ -161,6 +172,9 @@ public final class ClipboardStore: @unchecked Sendable {
         if clips.isEmpty {
             order = []
             if exists(list) { try FileManager.default.removeItem(at: list) }
+            // Pins without their key would keep the history locked for good. They are put aside, not deleted.
+            if wrongKey, exists(pins) { _ = try FileManager.default.replaceItemAt(folder.appendingPathComponent("pins.unreadable"), withItemAt: pins) }
+            wrongKey = false
         }
         guard ids != order || saved.count != wanted.count else { return }
         try makeFolder()

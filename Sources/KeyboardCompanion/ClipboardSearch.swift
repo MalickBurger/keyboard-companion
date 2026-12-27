@@ -114,6 +114,12 @@ final class SearchPanel: NSPanel {
         done(choice, plain)
     }
 
+    /// Goes for a new one: the keyboard still waits for the paste.
+    func makeRoom() {
+        closing = true
+        orderOut(nil)
+    }
+
     /// A click anywhere else closes it.
     override func resignKey() {
         super.resignKey()

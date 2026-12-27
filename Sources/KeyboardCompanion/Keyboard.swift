@@ -283,14 +283,15 @@ struct KeymapContent {
         (Layout.bothLayers.first, .bottomLeading), (Layout.mouseLayer, .bottomTrailing),
     ]
 
-    @MainActor init(model: CompanionModel) {
-        keymap = model.shownKeymap
-        keys = model.shownKeys
+    /// `inUse`: the keys of the keyboard being typed on, for what shows meanwhile, rather than the Piantor's.
+    @MainActor init(model: CompanionModel, inUse: Bool = false) {
+        keymap = inUse ? model.keymapInUse : model.shownKeymap
         cols = model.shownCols
+        keys = Layout.keys(for: keymap, cols: cols)
         let found = model.shortcuts
         combos = found.combos
         overrides = found.overrides
-        var tips = KeymapGuide.howTos(keymap: keymap, keys: keys, cols: cols)
+        var tips = KeymapGuide.howTos(keymap: keymap, keys: keys, cols: cols) + KeymapGuide.howTos(combos: combos)
         if let steps = KeymapGuide.flashingSteps(keymap: keymap, keys: keys, cols: cols) {
             tips.append(KeymapGuide.HowTo(title: "Flash by hand", steps: steps.joined(separator: ". ") + ". The Firmware page normally does this for you."))
         }

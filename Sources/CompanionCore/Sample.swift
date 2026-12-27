@@ -46,7 +46,7 @@ public enum Sample {
             (ctl, 0x36, lsft(0x2F), 41), (alt, 0x36, 0x2F, 6), (ctl | sft, 0x36, lsft(0x35), 0), (alt | sft, 0x36, 0x31, 2),
             (ctl, 0x37, lsft(0x30), 38), (alt, 0x37, 0x30, 5), (ctl | sft, 0x37, lsft(0x2D), 3), (alt | sft, 0x37, lsft(0x31), 0),
             (alt | sft, letter("X"), lsft(0x26), 0), (alt | sft, letter("C"), lsft(0x27), 0),
-            (sft, 0x2C, 0x29, 57), (ctl | sft, mt(gui, 0x28), 0x35, 1),
+            (sft, 0x2C, 0x29, 57), (ctl | sft, mt(gui, 0x28), 0x35, 1), (sft, lt(2, 0x2A), lalt(0x2A), 34),
         ]
         return shortcuts.map { RouteUse(kind: 0, mods: $0.0, key: $0.1, result: $0.2, count: $0.3) }
             + [RouteUse(kind: 1, mods: 0, key: 0, result: 0x7C73, count: 9), RouteUse(kind: 1, mods: 0, key: 0, result: 0x7E49, count: 21)]
@@ -69,7 +69,6 @@ public enum Sample {
         layers[0]![41] = lt(0, 0x73)
         layers[2]![2] = 0x7E48  // select word
         layers[2]![5] = 0x7E47  // delete line
-        layers[2]![17] = 0x7E46  // delete word
         layers[2]![9] = 0x7E45  // replay
         layers[2]![10] = 0x7C53  // record
         layers[1] = [no, lsft(0x25), 0x24, 0x25, 0x26, lsft(0x2E), no, no, no, no, no, no]

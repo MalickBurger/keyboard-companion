@@ -57,7 +57,8 @@ final class Listener: @unchecked Sendable {
     private let analyzer: SpeechAnalyzer
     private let glancer: SpeechAnalyzer
     private let sound = AsyncStream<AVAudioPCMBuffer>.makeStream()
-    private var feeding: Task<Void, Error>?
+    /// Ends with whether there was any sound.
+    private var feeding: Task<Bool, Error>?
     private var reading: Task<Void, Error>?
     private var showing: Task<Void, Error>?
     private let words = Words()
@@ -112,8 +113,10 @@ final class Listener: @unchecked Sendable {
             try await analyzer.start(inputSequence: input.stream)
             try? await glancer.start(inputSequence: glance.stream)  // the popup can do without
             let converter = Converter(to: format)
+            var fed = false
             for await buffer in stream {
                 guard let ready = converter.convert(buffer) else { continue }
+                fed = true
                 input.continuation.yield(AnalyzerInput(buffer: ready))
                 glance.continuation.yield(AnalyzerInput(buffer: ready))
             }
@@ -121,6 +124,7 @@ final class Listener: @unchecked Sendable {
             glance.continuation.finish()
             await glancer.cancelAndFinishNow()
             try await analyzer.finalizeAndFinishThroughEndOfInput()
+            return fed
         }
     }
 
@@ -129,13 +133,18 @@ final class Listener: @unchecked Sendable {
         try? await Task.sleep(for: .seconds(Self.tail))
         source.stop()
         sound.continuation.finish()
-        let late = Task { [analyzer] in
+        let late = Task { [analyzer, reading] in
             try await Task.sleep(for: .seconds(Self.patience))
             await analyzer.cancelAndFinishNow()
+            reading?.cancel()
         }
         defer { late.cancel() }
         do {
-            try await feeding?.value
+            // The microphone may not have got going yet. Without any sound the results never end.
+            guard try await feeding?.value == true else {
+                reading?.cancel()
+                return ""
+            }
             try await reading?.value
         } catch {
             let soFar = await words.all

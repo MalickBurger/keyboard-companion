@@ -40,6 +40,11 @@ final class FirmwareUpdater: ObservableObject {
         }
     }
 
+    /// The step for the page: an update that is done is old news once the folder has changed again.
+    func shown(_ match: CompanionModel.FirmwareMatch) -> Step {
+        if case .done = step, match == .different { .idle } else { step }
+    }
+
     func start(_ model: CompanionModel) {
         guard !step.isRunning else { return }
         stopping = false
@@ -65,8 +70,8 @@ final class FirmwareUpdater: ObservableObject {
                 Task { @MainActor [weak self] in self?.lastLine = line }
             }
             try Task.checkCancellation()
-            // With the keyboard up and running, a flashing drive belongs to some other board.
-            if model.isReady, Firmware.driveIsMounted { throw Firmware.Failure.otherDrive }
+            // With the keyboard connected, a flashing drive belongs to some other board.
+            if model.status != .searching, Firmware.driveIsMounted { throw Firmware.Failure.otherDrive }
             await model.collectBeforeRestart()
             try Task.checkCancellation()
             inFlashingMode = Firmware.driveIsMounted || model.restartKeyboardIntoFlashing()
@@ -100,7 +105,7 @@ struct UpdateView: View {
     @State private var confirm = false
 
     var body: some View {
-        Page(title: "Firmware", note: "Builds your keymap and puts it on the keyboard") {
+        Page(title: "Firmware", note: "Builds your keymap and puts it on the Piantor") {
             headline
             Card(title: "Steps", info: "The keyboard stops typing for about 10 seconds while it restarts. Counts it hasn't handed over yet are fetched first. The update goes to the half the cable is plugged into, so keep the cable there until it's done.") {
                 HStack(alignment: .top, spacing: 12) {
@@ -127,6 +132,17 @@ struct UpdateView: View {
                         .disabled(updater.step.isRunning)
                 }
             }
+            Card(title: "Toucan2", info: "Connect it by cable or Bluetooth. Its layers, clipboard history and dictation show here as the Piantor's do. It counts nothing, so the stats are the Piantor's.") {
+                HStack(spacing: 12) {
+                    Image(systemName: toucanIsReady ? "checkmark.circle.fill" : "keyboard").foregroundStyle(toucanIsReady ? Theme.good : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(toucanIsReady ? "Connected" : "Not connected")
+                        Text("GitHub builds its firmware, a file for each half. Copy each onto its half in flashing mode.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Open GitHub") { NSWorkspace.shared.open(URL(string: "https://github.com/MalickBurger/keyboards/actions/workflows/toucan2.yml")!) }
+                }
+            }
         }
         .confirmationDialog("Update the keyboard's firmware now?", isPresented: $confirm) {
             Button("Build and update") { updater.start(model) }
@@ -135,12 +151,14 @@ struct UpdateView: View {
         }
     }
 
+    private var toucanIsReady: Bool { if case .ready = model.toucanStatus { true } else { false } }
+
     // MARK: Where things stand
 
     /// How it stands in a few words: the update that is running or just ended, or else whether
     /// the keyboard has what is in the folder.
     private var standing: (icon: String, color: Color, title: String, text: String) {
-        switch updater.step {
+        switch updater.shown(model.firmwareMatch) {
         case .building, .waitingForDrive(byHand: false), .copying, .reconnecting:
             return ("arrow.triangle.2.circlepath", .secondary, updater.stopping ? "Stopping…" : "Updating the keyboard", "Leave the cable where it is.")
         case .waitingForDrive(byHand: true):
@@ -199,7 +217,7 @@ struct UpdateView: View {
     ]
 
     private var current: Int? {
-        switch updater.step {
+        switch updater.shown(model.firmwareMatch) {
         case .building: 0
         case .waitingForDrive: 1
         case .copying: 2

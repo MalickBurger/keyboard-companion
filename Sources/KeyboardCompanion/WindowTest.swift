@@ -69,6 +69,10 @@ enum WindowTest {
               "what a key does when held says to hold it")
 
         check(content.answers(to: "previous app").map(\.steps) == ["Press F + J together"], "searching for the previous app says to press F and J")
+        check(content.answers(to: "claude").map(\.steps) == ["Press D + K together"], "and for Claude to press D and K")
+
+        let updated = FirmwareUpdater(preview: .done("It is on the keyboard."))
+        check(updated.shown(.same) == updated.step && updated.shown(.different) == .idle, "Firmware says Updated only until the keymap changes again")
 
         click(90, rows.first { $0.0 == .practice }!.1)
         spin(0.4)
@@ -91,6 +95,20 @@ enum WindowTest {
             check(false, "Practice shows a symbol")
         }
         picture("window-practice")
+
+        // The mark for a right answer shows for a moment before the next symbol comes.
+        let hasty = PracticeModel(demo: true)
+        hasty.begin(keymap: model.shownKeymap)
+        let answered = hasty.current?.text ?? ""
+        hasty.type(answered)
+        hasty.type("x")
+        check(hasty.streak == 1 && !hasty.showHint, "a key pressed while Practice still says it was right isn't a miss")
+        hasty.type(answered)
+        check(hasty.records[answered]?.tries == 1 && hasty.records[answered]?.misses == 0, "and the same symbol doesn't count twice")
+        hasty.choice = .numbers
+        let fresh = hasty.current
+        spin(0.6)
+        check(hasty.current == fresh, "choosing Numbers just then doesn't skip its first symbol")
         window.orderOut(nil)
         print(failed == 0 ? "window test: all passed" : "window test: \(failed) failed")
         if failed > 0 { exit(1) }

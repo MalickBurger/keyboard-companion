@@ -179,7 +179,6 @@ final class DictationModel: ObservableObject {
         level = 0
         phase = .starting
         redrawn()
-        began()
         let id = UUID()
         let listener = Listener(locale: Locale(identifier: language), source: makeSource(), changed: { [weak self] text in
             Task { @MainActor in self?.understood(text, by: id) }
@@ -190,6 +189,7 @@ final class DictationModel: ObservableObject {
         // The microphone may take a moment to start, so not on the app's own thread.
         run.starting = Task.detached(priority: .userInitiated) { try listener.start() }
         current = run
+        began()  // after the microphone: reading a large clipboard may take a while
         ending = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.longest))
             if !Task.isCancelled { self?.end() }

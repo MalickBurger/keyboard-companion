@@ -12,7 +12,7 @@ public enum Terminals {
     ]
 
     /// A machine someone is logged in to, and how to log in to it again.
-    public struct Login: Equatable, Sendable {
+    public struct Login: Hashable, Sendable {
         /// The options that decide which machine it is and how you get in, as they were given to ssh.
         public let options: [String]
         /// As it was typed: a name, an address or user@name.
@@ -24,9 +24,30 @@ public enum Terminals {
             self.options = options
             self.host = host
         }
+
+        /// A key or settings file given by a relative path is in the folder ssh was started in, not in this app's.
+        func from(_ folder: String?) -> Login {
+            guard let folder else { return self }
+            var options = options
+            func whole(_ path: String) -> String { path == "none" || path.first.map("/~%$".contains) ?? true ? path : folder + "/" + path }
+            for at in options.indices.dropFirst() {
+                if ["-i", "-F"].contains(options[at - 1]) {
+                    options[at] = whole(options[at])
+                } else if options[at - 1] == "-o", let name = ["identityfile=", "certificatefile="].first(where: options[at].lowercased().hasPrefix) {
+                    options[at] = options[at].prefix(name.count) + whole(String(options[at].dropFirst(name.count)))
+                }
+            }
+            return Login(options: options, host: host)
+        }
     }
 
     public enum Place: Equatable, Sendable { case thisMac, machine(Login) }
+
+    /// A path as a shell reads it back: in quotes, unless it needs none.
+    public static func quoted(_ path: String) -> String {
+        let plain = path.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil || "/._-+,:@%=".unicodeScalars.contains($0)) }
+        return plain && !path.isEmpty ? path : "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
 
     /// A running program, as far as it matters here.
     public struct Program: Equatable, Sendable {
@@ -34,12 +55,14 @@ public enum Terminals {
         public var parent: Int32
         /// The terminal line it is on (ttys003), as the system numbers it; nil for one without.
         public var line: Int32?
-        /// The group of programs that has the keyboard on that line.
+        /// The group of programs it belongs to, and the one that has the keyboard on that line.
+        public var group: Int32
         public var inFront: Int32
         public var started: Double
 
-        public init(pid: Int32, parent: Int32, line: Int32?, inFront: Int32 = 0, started: Double = 0) {
+        public init(pid: Int32, parent: Int32, line: Int32?, group: Int32 = 0, inFront: Int32 = 0, started: Double = 0) {
             self.pid = pid
+            self.group = group
             self.parent = parent
             self.line = line
             self.inFront = inFront
@@ -128,22 +151,34 @@ public enum Terminals {
     /// ssh's options that take a value, and those of all of them that are needed to get in again. The
     /// others are about that one connection: forwarded ports, a log file, running in the background.
     private static let withValue = Set("BbcDEeFIiJLlmOoPpQRSWw")
-    private static let kept = Set("46BbcFIiJlmop")
+    private static let kept = Set("46BbcFIiJlmoPpS")
 
-    public static func ssh(_ arguments: [String]) -> Login? {
-        var options: [String] = []
+    public static func ssh(_ arguments: [String]) -> Login? { read(arguments)?.login }
+
+    /// `leads`: it takes you there, rather than running a command (git, rsync), a tunnel or the hop
+    /// through a jump host, which is an ssh of its own.
+    static func read(_ arguments: [String]) -> (login: Login, leads: Bool)? {
+        var options: [String] = [], host: String?, given: Set<Character> = [], commandSeen = false
         var at = 0
         while at < arguments.count {
             let argument = arguments[at]
             at += 1
-            if argument == "--" { return at < arguments.count ? Login(options: options, host: arguments[at]) : nil }
+            if argument == "--" {
+                if host == nil, at < arguments.count { host = arguments[at]; at += 1 }
+                commandSeen = at < arguments.count
+                break
+            }
             guard argument.hasPrefix("-"), argument.count > 1 else {
-                return argument.isEmpty ? nil : Login(options: options, host: argument)
+                // Options may also follow the machine: "box -p 2222". The next word is a command.
+                guard host == nil, !argument.isEmpty else { commandSeen = host != nil; break }
+                host = argument
+                continue
             }
             // "-vp 22" and "-p22" are both allowed: letters up to one that takes a value.
             var letters = Array(argument.dropFirst())
             while !letters.isEmpty {
                 let letter = letters.removeFirst()
+                given.insert(letter)
                 if withValue.contains(letter) {
                     let value: String
                     if letters.isEmpty {
@@ -160,7 +195,7 @@ public enum Terminals {
                 }
             }
         }
-        return nil
+        return host.map { (Login(options: options, host: $0), given.isDisjoint(with: "NTW") && (!commandSeen || given.contains("t"))) }
     }
 
     /// mosh notes what it was asked for in its own arguments: "-# --ssh=… user@name command |".
@@ -168,19 +203,38 @@ public enum Terminals {
         guard let note = arguments.first(where: { $0.hasPrefix("-#") }) else { return nil }
         var words = note.dropFirst(2).split(separator: " ").map(String.init)
         if words.last == "|" { words.removeLast() }
-        var options: [String] = []
-        while let word = words.first {
-            words.removeFirst()
-            if word.hasPrefix("--ssh=") {
-                // Its value may have had spaces, which the note doesn't mark: "--ssh=ssh -p 2222 name".
-                return ssh(words)
+        var options: [String] = [], host: String?
+        while !words.isEmpty {
+            let word = words.removeFirst()
+            if word == "--" {
+                if host == nil { host = words.first }
+                break
             }
-            if ["-p", "--port", "--bind-server"].contains(word) { words = Array(words.dropFirst()); continue }  // mosh's own port
-            if word == "-4" || word == "-6" { options.append(word) }
-            if word == "--" || word.hasPrefix("-") { continue }
-            return Login(options: options, host: word)
+            guard word.hasPrefix("-") else {
+                if host == nil { host = word }  // options may still follow it
+                continue
+            }
+            let parts = word.drop { $0 == "-" }.split(separator: "=", maxSplits: 1).map(String.init)
+            guard let name = parts.first else { continue }
+            if name == "4" || name == "6" { options.append(word) }
+            guard ["client", "server", "predict", "port", "p", "family", "ssh", "bind-server", "experimental-remote-ip"].contains(name) else { continue }
+            guard let value = parts.count > 1 ? parts[1] : words.isEmpty ? nil : words.removeFirst() else { return nil }
+            // These two may have had spaces in them, which the note doesn't mark.
+            if name == "server", !value.contains("mosh-server") {
+                // One by another name is taken for a single word.
+                if let end = words.firstIndex(where: { $0.contains("mosh-server") }) { words.removeFirst(end + 1) }
+            } else if name == "ssh" {
+                guard (value as NSString).lastPathComponent == "ssh" else { return nil }
+                var mine: [String] = []
+                while let next = words.first, next.hasPrefix("-"), !next.hasPrefix("--") {
+                    mine.append(words.removeFirst())
+                    // "-p 2222" and "-vp 2222", but not "-p2222".
+                    if next.firstIndex(where: withValue.contains) == next.indices.last, !words.isEmpty { mine.append(words.removeFirst()) }
+                }
+                options += ssh(mine + ["box"])?.options ?? []
+            }
         }
-        return nil
+        return host.map { Login(options: options, host: $0) }
     }
 }
 
@@ -190,11 +244,32 @@ extension Terminals {
     /// What the front window of this terminal app shows; nil if that can't be told.
     /// `windows` are all of the app's, `front` the first of them on screen.
     public static func place(app: Int32, front: Window?, windows: [Window]) -> Place? {
-        let opened = opened(by: app, programs())
-        let lines = opened.map(line(for:))
+        let all = programs()
+        let lines = opened(by: app, all).map(line(for:))
         guard let shown = line(shownIn: front, of: windows, lines: lines) else { return nil }
-        // Only the program that leads there: a git push also runs ssh, but takes you nowhere.
-        return place(arguments(of: shown.program.inFront))
+        return place(on: shown.program, among: all, arguments: arguments(of:), folder: folder(of:))
+    }
+
+    /// Where the program in front on a line has taken you. Only the one that leads there counts: a git
+    /// push also runs ssh, but takes you nowhere. A script may have run it for you; then it is in the
+    /// same group, on the same line. Nil for a mosh that doesn't tell where it went: that isn't this Mac.
+    public static func place(on line: Program, among all: [Program], arguments: (Int32) -> [String], folder: (Int32) -> String?) -> Place? {
+        let front = line.inFront, first = arguments(front)
+        if case let .machine(login) = place(first) { return .machine(login.from(folder(front))) }
+        if first.first.map({ ($0 as NSString).lastPathComponent }) == "mosh-client" { return nil }
+        for program in all where program.group == front && program.pid != front && program.line == line.line {
+            let said = arguments(program.pid)
+            if said.first.map({ ($0 as NSString).lastPathComponent }) == "ssh", read(Array(said.dropFirst()))?.leads != true { continue }
+            if case let .machine(login) = place(said) { return .machine(login.from(folder(program.pid))) }
+        }
+        return .thisMac
+    }
+
+    /// The folder a program works in.
+    static func folder(of pid: Int32) -> String? {
+        var about = proc_vnodepathinfo()
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &about, Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 else { return nil }
+        return withUnsafeBytes(of: &about.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     public static func programs() -> [Program] {
@@ -208,7 +283,7 @@ extension Terminals {
         return list.prefix(size / stride).map { entry in
             let started = entry.kp_proc.p_un.__p_starttime
             return Program(pid: entry.kp_proc.p_pid, parent: entry.kp_eproc.e_ppid, line: entry.kp_eproc.e_tdev == -1 ? nil : entry.kp_eproc.e_tdev,
-                           inFront: entry.kp_eproc.e_tpgid, started: Double(started.tv_sec) + Double(started.tv_usec) / 1e6)
+                           group: entry.kp_eproc.e_pgid, inFront: entry.kp_eproc.e_tpgid, started: Double(started.tv_sec) + Double(started.tv_usec) / 1e6)
         }
     }
 

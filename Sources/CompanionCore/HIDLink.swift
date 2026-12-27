@@ -1,32 +1,43 @@
 import Foundation
 import IOKit.hid
 
-/// Finds the keyboard's raw HID interface (QMK: usage page 0xFF60, usage 0x61) and moves
+/// Finds a keyboard's raw HID interface (QMK's: usage page 0xFF60, usage 0x61) and moves
 /// 32-byte reports in and out. Works on the main run loop; callbacks arrive there.
 public final class HIDLink {
     public var received: ([UInt8]) -> Void = { _ in }
     public var connected: (String) -> Void = { _ in }
     public var disconnected: () -> Void = {}
-    public private(set) var productName: String?
 
     private let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-    private var device: IOHIDDevice?
-    private let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
+    /// What was found, oldest first.
+    private var found: [IOHIDDevice] = []
+    private var buffers: [ObjectIdentifier: UnsafeMutablePointer<UInt8>] = [:]
+    /// Those of keyboards that went, for the next one.
+    private var spareBuffers: [UnsafeMutablePointer<UInt8>] = []
+    /// Whether the same keyboard can be here twice, by cable and by Bluetooth, and answers on one of them.
+    private let bothWays: Bool
+    /// The one the last report came from.
+    private var answering: IOHIDDevice?
 
-    public init(vendorID: Int = Layout.vendorID) {
-        let matching: [String: Any] = [
+    public init(vendorID: Int = Layout.vendorID, product: String? = nil, bothWays: Bool = false) {
+        self.bothWays = bothWays
+        var matching: [String: Any] = [
             kIOHIDVendorIDKey: vendorID,
             kIOHIDPrimaryUsagePageKey: 0xFF60,
             kIOHIDPrimaryUsageKey: 0x61,
         ]
+        if let product { matching[kIOHIDProductKey] = product }
         IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
     }
 
-    deinit {
-        buffer.deallocate()
-    }
+    /// The Toucan2, which has the number and name that ZMK and its board's settings give it.
+    public static func toucan() -> HIDLink { HIDLink(vendorID: 0x1D50, product: "Toucan", bothWays: true) }
 
-    public var isConnected: Bool { device != nil }
+    deinit { (spareBuffers + buffers.values).forEach { $0.deallocate() } }
+
+    private var inUse: [IOHIDDevice] { bothWays ? found : Array(found.prefix(1)) }
+    public var isConnected: Bool { !found.isEmpty }
+    public var productName: String? { found.first.flatMap { IOHIDDeviceGetProperty($0, kIOHIDProductKey as CFString) as? String } }
 
     public func start() {
         let context = Unmanaged.passUnretained(self).toOpaque()
@@ -44,32 +55,48 @@ public final class HIDLink {
     }
 
     private func attach(_ device: IOHIDDevice) {
-        guard self.device == nil else { return }
-        self.device = device
+        guard !found.contains(where: { $0 === device }) else { return }
+        let buffer = spareBuffers.popLast() ?? .allocate(capacity: 64)
+        buffers[ObjectIdentifier(device)] = buffer
         let context = Unmanaged.passUnretained(self).toOpaque()
-        IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, { context, _, _, _, _, report, length in
-            guard let context else { return }
+        IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, { context, _, sender, _, _, report, length in
+            guard let context, let sender else { return }
             let bytes = Array(UnsafeBufferPointer(start: report, count: length))
-            Unmanaged<HIDLink>.fromOpaque(context).takeUnretainedValue().received(bytes)
+            let device = Unmanaged<IOHIDDevice>.fromOpaque(sender).takeUnretainedValue()
+            Unmanaged<HIDLink>.fromOpaque(context).takeUnretainedValue().receive(bytes, from: device)
         }, context)
-        productName = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String
-        connected(productName ?? "keyboard")
+        change { found.append(device) }
     }
 
     private func detach(_ device: IOHIDDevice) {
-        guard self.device === device else { return }
-        self.device = nil
-        productName = nil
-        disconnected()
+        change { found.removeAll { $0 === device } }
+        if let buffer = buffers.removeValue(forKey: ObjectIdentifier(device)) { spareBuffers.append(buffer) }
     }
 
-    /// Sends one 32-byte report; false if no keyboard is attached or the send failed.
+    /// Another way in, or one less, is a new conversation: it isn't known what was missed.
+    private func change(_ change: () -> Void) {
+        let before = inUse
+        change()
+        guard before.count != inUse.count || !zip(before, inUse).allSatisfy({ $0 === $1 }) else { return }
+        answering = nil
+        if !before.isEmpty { disconnected() }
+        if !inUse.isEmpty { connected(productName ?? "keyboard") }
+    }
+
+    private func receive(_ report: [UInt8], from device: IOHIDDevice) {
+        guard let device = found.first(where: { $0 === device }) ?? found.first, inUse.contains(where: { $0 === device }) else { return }
+        answering = device
+        received(report)
+    }
+
+    /// Sends one 32-byte report; false if no keyboard is attached or the send failed. A hello goes every way
+    /// there is, to find the one the keyboard answers on.
     @discardableResult
     public func send(_ report: [UInt8]) -> Bool {
-        guard let device else { return false }
-        let result = report.withUnsafeBufferPointer { pointer in
-            IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, 0, pointer.baseAddress!, report.count)
-        }
-        return result == kIOReturnSuccess
+        let hello = report.count > 1 && report[1] == Wire.Command.hello.rawValue
+        let devices = hello ? inUse : answering.map { [$0] } ?? inUse
+        return devices.map { device in
+            report.withUnsafeBufferPointer { IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, 0, $0.baseAddress!, report.count) } == kIOReturnSuccess
+        }.contains(true)
     }
 }

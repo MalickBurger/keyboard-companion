@@ -27,7 +27,7 @@ public enum Wire {
     }
 
     public enum Message: Equatable {
-        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false, notebook: Bool = false, pictures: Bool = false)
+        case hello(version: Int, layers: Int, rows: Int, cols: Int, topLayer: Int, state: UInt32, caps: Bool, recording: Bool, build: UInt32, picker: Bool = false, search: Bool = false, talk: Bool = false, notebook: Bool = false, pictures: Bool = false, number: UInt8 = 0)
         case keymap(layer: Int, chunk: Int, keycodes: [UInt16])
         case counts(layer: Int, chunk: Int, kind: Int, counts: [UInt16])
         case setLayer(layer: Int, on: Bool)
@@ -64,6 +64,10 @@ public enum Wire {
         case notebookForgotten(page: Int)
         case unknown
     }
+
+    /// Where a report to the Toucan2 carries the number from its last hello; it changes when you go to another
+    /// computer, whose app has to say hello first. The Piantor gives none.
+    static let numberAt = 31
 
     static func report(_ bytes: [UInt8]) -> [UInt8] {
         var report = [UInt8](repeating: 0, count: size)
@@ -129,7 +133,7 @@ public enum Wire {
         switch command {
         case .hello:
             return .hello(version: Int(r[2]), layers: Int(r[3]), rows: Int(r[4]), cols: Int(r[5]),
-                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0, notebook: r[17] & 8 != 0, pictures: r[17] & 16 != 0)
+                          topLayer: Int(r[6]), state: u32(r, 7), caps: r[11] != 0, recording: r[12] != 0, build: u32(r, 13), picker: r[17] & 1 != 0, search: r[17] & 2 != 0, talk: r[17] & 4 != 0, notebook: r[17] & 8 != 0, pictures: r[17] & 16 != 0, number: r[18])
         case .keymap:
             let n = min(Int(r[4]), perChunk)
             return .keymap(layer: Int(r[2]), chunk: Int(r[3]), keycodes: (0..<n).map { u16(r, 5 + 2 * $0) })

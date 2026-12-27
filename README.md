@@ -1,6 +1,6 @@
 # Keyboard Companion
 
-A menu bar app for my [Piantor Pro](https://github.com/beekeeb/piantor) keyboard. It shows the keyboard's layers, counts key use, keeps a clipboard history and takes dictation. It only works with a keyboard that runs my firmware.
+A menu bar app for my [Piantor Pro](https://github.com/beekeeb/piantor) and [Toucan2](https://beekeeb.com/introducing-toucan2/) keyboards. It shows the keyboard's layers, counts key use, keeps a clipboard history and takes dictation. It only works with keyboards that run my firmware.
 
 It needs macOS 14 or later, and macOS 26 or later for dictation. Building it needs Apple's Command Line Tools with Swift 6.2 or later; `swift --version` shows yours.
 
@@ -28,10 +28,14 @@ To update, quit the app, run `git pull` and do the same again. To remove it, qui
 
 ## What it does on your Mac
 
-- It talks to the keyboard over USB and sends nothing over the internet, except a picture you paste into a terminal that is connected to another machine by ssh or mosh: that goes to that machine over ssh. A switch on the Clipboard page turns this off. For dictation, macOS may download Apple's speech files for your language.
+- It talks to the Piantor over USB, to the Toucan2 over USB or Bluetooth, and sends nothing over the internet, except a picture or file you paste into a terminal that is connected to another machine by ssh or mosh: that goes to that machine over ssh. A switch on the Clipboard page turns this off. For dictation, macOS may download Apple's speech files for your language.
 - It counts how often each key is pressed, never what was typed or in what order. The keyboard carries these totals to your other Macs that have the app. They aren't encrypted on the keyboard.
-- Pictures pasted into a terminal become files in `/tmp` that only you can read. They aren't encrypted, and are deleted after a day.
+- With a few lines in Alacritty's settings, which the Clipboard page shows, Cmd + O opens a file or a localhost page from the machine you are connected to. That also goes over ssh, and only when you pick one.
+- Enter with G tapped twice puts a picture of the window in front on the clipboard. macOS asks to allow Screen Recording the first time you do that; without it the rest works as before.
+- Pictures pasted into a terminal, and files opened from another machine, become files in `/tmp` that only you can read. They aren't encrypted, and are deleted after a day.
 - Clipboard history is off until you switch it on. It is saved encrypted, with the key in your login keychain, and skips copies that password managers mark as private.
+- A key in the clipboard popup can paste the newest file in Downloads. That is off until you switch it on, and macOS then asks to allow the folder.
+- With Claude's Mac app installed, it reads the times, states and titles of its conversations from the files that app keeps, to show how many wait for you. It never reads what was said.
 - Dictation is off until you switch it on. Apple's speech engine on the Mac does the listening. Neither the sound nor the words are saved.
 - The Firmware page runs the `qmk` tool, only when you press its button. It does nothing on a Mac without my keymap.
 - The app has no Apple developer certificate. Some companies block such apps, so ask before you use it on a work Mac.

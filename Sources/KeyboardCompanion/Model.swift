@@ -38,7 +38,12 @@ final class CompanionModel: ObservableObject {
         case outdated(Int)
     }
 
+    /// How the link to the Piantor is, which the totals and the Firmware page are about.
     @Published private(set) var status = Status.searching
+    @Published private(set) var toucanStatus = Status.searching
+    @Published private(set) var isToucanInUse = false
+    /// How the link to the keyboard in use is, for what the menu and the window say about it.
+    var statusInUse: Status { isToucanInUse ? toucanStatus : status }
     @Published private(set) var topLayer = 0
     /// Every layer switched on right now, one bit per layer (the top one is `topLayer`).
     @Published private(set) var layersOn: UInt32 = 0
@@ -89,15 +94,18 @@ final class CompanionModel: ObservableObject {
     let clipboard: ClipboardModel
     let dictation: DictationModel
     let demo: Bool
+    /// The Claude conversations that wait for you.
+    let waiting = WaitingClaude()
     private let defaults = UserDefaults.standard
     private let link = HIDLink()
+    private let toucanLink = HIDLink.toucan()
     private var session: KeyboardSession!
+    private var keyboards: Keyboards!
     private var notebook: Notebook!
     private let overlay = OverlayController()
     private var timers: [Timer] = []
     private var peekTask: Task<Void, Never>?
     private(set) var layoutLayer: Int?
-    private var numbersByApp = false
     private var typingSince: Date?
     private var lastTyping: Date?
     private var remindedThisStretch = false
@@ -164,14 +172,14 @@ final class CompanionModel: ObservableObject {
         if let name = SCDynamicStoreCopyComputerName(nil, nil) { store.computerName = name as String }
         clipboard = ClipboardModel(store: ClipboardStore(folder: folder.appendingPathComponent("Clipboard"), oldPins: folder.appendingPathComponent("pins.json")) {
             try ClipboardKey.fetch()
-        })
+        }, downloads: .real)
         dictation = DictationModel()
         if let last = store.keymap {
             keymap = last.layers
             cols = last.cols
         }
         session = KeyboardSession(send: { [link] in link.send($0) })
-        session.changed = { [weak self] in self?.sync() }
+        keyboards = Keyboards(piantor: session, toucan: KeyboardSession(send: { [toucanLink] in toucanLink.send($0) }))
         session.collected = { [weak self] collected in
             guard let self else { return }
             store.add(collected)
@@ -186,50 +194,65 @@ final class CompanionModel: ObservableObject {
             defer { totalsVersion += 1 }
             return store.addAway(batch: batch, presses: presses, holds: holds)
         }
-        session.awayAlreadySaved = { [weak self] batch in self?.store.wasSaved(awayBatch: batch) ?? false }
+        session.awayAlreadySaved = { [weak self] in self?.store.wasSaved(awayBatch: $0, total: $1) ?? false }
         notebook = Notebook(session: session, store: store)
         notebook.changed = { [weak self] in self?.totalsVersion += 1 }
-        session.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1, yours: $2) }
-        session.pickerKey = { [weak self] position in
-            guard let self else { return }
-            clipboard.pickerKey(position: position, cols: session.cols)
+        for keyboard in keyboards.all {
+            keyboard.changed = { [weak self] in self?.sync() }
+            keyboard.pickerChanged = { [weak self] in self?.clipboard.pickerChanged(open: $0, plain: $1, yours: $2) }
+            keyboard.pickerKey = { [weak self, unowned keyboard] in self?.clipboard.pickerKey(position: $0, cols: keyboard.cols) }
+            keyboard.searchAsked = { [weak self] in self?.clipboard.openSearch() }
+            keyboard.pasted = { [weak self] ok in
+                // The copy is on the clipboard all the same, so say how to get it out.
+                if !ok { self?.clipboard.refused = true }
+                if !ok { self?.showNote("Copied: press Cmd + V to paste", for: 4) }
+            }
+            keyboard.talkChanged = { [weak self] in self?.dictation.talk($0) }
         }
-        session.searchAsked = { [weak self] in self?.clipboard.openSearch() }
-        session.pasted = { [weak self] ok in
-            // The copy is on the clipboard all the same, so say how to get it out.
-            if !ok { self?.clipboard.refused = true }
-            if !ok { self?.showNote("Copied: press Cmd + V to paste", for: 4) }
-        }
-        clipboard.pressPaste = { [weak self] in self?.session.paste() }
-        clipboard.forgetPaste = { [weak self] in self?.session.forgetPaste(.search) }
+        clipboard.pressPaste = { [weak self] in self?.keyboards.paste() }
+        clipboard.forgetPaste = { [weak self] in self?.keyboards.forgetPaste(.search) }
         clipboard.takesPasteChanged = { [weak self] in
             self?.offer()
-            self?.session.tellOffers()
+            self?.keyboards.tellOffers()
         }
         clipboard.pictures.news = { [weak self] in self?.show($0) }
-        session.talkChanged = { [weak self] in self?.dictation.talk($0) }
+        let opener = Opener(pictures: clipboard.pictures)
+        opener.news = { [weak self] in self?.show($0) }
+        Doorbell.listen { opener.open($0, from: $1) }
+        let windowShot = WindowShot()
+        windowShot.news = { [weak self] news in
+            if case .taken = news { self?.showNote(news.text, for: 2, color: Theme.good) } else { self?.showNote(news.text, for: 8) }
+        }
+        Shortcut.answer(to: .window) { windowShot.shoot() }
+        waiting.news = { [weak self] in self?.showNote($0.text, for: 2, color: Theme.good) }
+        waiting.watch()
+        Shortcut.answer(to: .waiting) { [waiting] in waiting.openNext() }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { opener.closeTunnels() }
+        }
         dictation.began = { [weak self] in self?.clipboard.rememberBefore() }
         dictation.paste = { [weak self] in self?.clipboard.pasteDictated($0) }
-        dictation.forgetPaste = { [weak self] in self?.session.forgetPaste(.talk) }
+        dictation.forgetPaste = { [weak self] in self?.keyboards.forgetPaste(.talk) }
         dictation.redrawn = { [weak self] in self?.refreshOverlay() }
         clipboard.pickerRedrawn = { [weak self] in self?.refreshOverlay() }
-        link.received = { [weak self] in self?.session.receive($0) }
-        link.connected = { [weak self] name in
-            self?.status = .waiting(name)
-            self?.offer()
-            self?.session.connected()
+        for (link, keyboard) in zip([link, toucanLink], keyboards.all) {
+            link.received = { [unowned keyboard] in keyboard.receive($0) }
+            link.connected = { [weak self, unowned keyboard] _ in
+                self?.offer()
+                keyboard.connected()
+            }
+            link.disconnected = { [weak self, unowned keyboard] in
+                keyboard.disconnected()
+                guard let self, keyboards.asker === keyboard else { return }
+                clipboard.pickerChanged(open: false, plain: false)  // V can't be let go of any more
+                dictation.talk(false)  // nor the talk key
+            }
+            link.start()
         }
-        link.disconnected = { [weak self] in
-            self?.session.disconnected()
-            self?.status = .searching
-            self?.clipboard.pickerChanged(open: false, plain: false)  // V can't be let go of any more
-            self?.dictation.talk(false)  // nor the talk key
-        }
-        link.start()
         timers.append(Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.offer()
-                self?.session.heartbeat()
+                self?.keyboards.heartbeat()
                 self?.notebook.tick()
             }
         })
@@ -260,25 +283,32 @@ final class CompanionModel: ObservableObject {
         opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    /// Whether the Piantor is connected and answers.
     var isReady: Bool { if case .ready = status { true } else { false } }
+    var isAnyReady: Bool { if case .ready = statusInUse { true } else { isReady } }
 
-    /// What this app does for the keyboard, told to it with every hello.
+    /// What this app does for the keyboards, told to them with every hello.
     private func offer() {
-        session.offersPicker = clipboard.isWorking
-        session.takesTalk = dictation.isWorking
-        session.takesPaste = clipboard.takesPaste
+        keyboards.offer(picker: clipboard.isWorking, talk: dictation.isWorking, pastes: clipboard.takesPaste)
     }
 
-    private func sync() {
-        let wasReady = isReady
-        let now: Status = switch session.state {
+    private static func status(of keyboard: KeyboardSession, on link: HIDLink) -> Status {
+        switch keyboard.state {
         case .disconnected: .searching
         case .connecting: .waiting(link.productName ?? "keyboard")
         case .ready: .ready(link.productName ?? "keyboard")
         case let .outdated(version): .outdated(version)
         }
+    }
+
+    private func sync() {
+        let wasReady = isReady
+        let now = Self.status(of: session, on: link), toucan = Self.status(of: keyboards.toucan, on: toucanLink)
         // Only when it differs: this runs at every heartbeat, and each change redraws the window.
         if status != now { status = now }
+        if toucanStatus != toucan { toucanStatus = toucan }
+        let inUse = keyboards.current
+        if isToucanInUse != (inUse === keyboards.toucan) { isToucanInUse.toggle() }
         if keyboardBuild != session.build { keyboardBuild = session.build }
         if hasPicker != session.hasPicker { hasPicker = session.hasPicker }
         if hasSearch != session.hasSearch { hasSearch = session.hasSearch }
@@ -291,24 +321,18 @@ final class CompanionModel: ObservableObject {
             if keymap != session.keymap { keymap = session.keymap }
             if cols != session.cols { cols = session.cols }
             totalsVersion += 1
-            // Say it again either way: the keyboard may have restarted on its base layer, or kept
-            // the number layer on through a pause in the connection.
-            let wereOn = numbersByApp
-            numbersByApp = false
-            applyNumbersForFrontApp()
-            if wereOn, !numbersByApp { session.setLayer(Layout.numberLayer, on: false) }
         }
-        if capsWord != session.capsWord {
-            capsWord = session.capsWord
+        if capsWord != inUse.capsWord {
+            capsWord = inUse.capsWord
             refreshOverlay()
         }
-        if recording != session.recording {
-            recording = session.recording
+        if recording != inUse.recording {
+            recording = inUse.recording
             refreshOverlay()
         }
-        if layersOn != session.layerState { layersOn = session.layerState }
-        if topLayer != session.topLayer {
-            topLayer = session.topLayer
+        if layersOn != inUse.layerState { layersOn = inUse.layerState }
+        if topLayer != inUse.topLayer {
+            topLayer = inUse.topLayer
             layerChanged()
         }
     }
@@ -322,11 +346,11 @@ final class CompanionModel: ObservableObject {
         layoutLayer = nil
         let layer = topLayer
         if layer != 0 {
-            if numbersByApp && layer == Layout.numberLayer {
+            if keyboards?.numbersAreForApp == true && layer == Layout.numberLayer {
                 stickyLayer = layer  // switched on for this app: just the badge
             } else {
                 let began = Date()
-                let isHeld = KeymapGuide.isHeld(layer: layer, base: shownKeymap.first ?? [])
+                let isHeld = KeymapGuide.isHeld(layer: layer, base: keymapInUse.first ?? [])
                 peekTask = Task { @MainActor [weak self] in
                     guard let self else { return }
                     try? await Task.sleep(for: .seconds(peekDelay))
@@ -391,12 +415,12 @@ final class CompanionModel: ObservableObject {
 
     private func showBreakNote(_ text: String) { showNote(text, for: 20) }
 
-    /// Where a picture went: it names the machine, in case that is not the one you meant.
+    /// Where a picture or file went or came from, or why it didn't.
     private func show(_ news: Pictures.News) {
         switch news {
-        case let .sending(machine): showNote("Sending the picture to \(machine)", for: 60, color: Theme.good)
-        case let .sent(machine): showNote("The picture is on \(machine)", for: 2, color: Theme.good)
-        case let .failed(machine, why): showNote("The picture didn't reach \(machine): \(why)", for: 8)
+        case .sending, .opening: showNote(news.text, for: 60, color: Theme.good)
+        case .sent, .opened: showNote(news.text, for: 2, color: Theme.good)
+        case .failed, .refused, .notOpened: showNote(news.text, for: 8)
         }
     }
 
@@ -421,7 +445,7 @@ final class CompanionModel: ObservableObject {
     /// Shows the clipboard picker while V is held, what you say while you talk, else the layout being peeked at, else a badge (recording, a layer left on, Caps Word), else nothing.
     private func refreshOverlay() {
         if let picker = clipboard.picker, picker.visible {
-            overlay.showLayout(PickerOverlay(picker: picker, base: shownKeymap.first ?? [], cols: shownCols, canSearch: hasSearch))
+            overlay.showLayout(PickerOverlay(picker: picker, base: keymapInUse.first ?? [], cols: shownCols, canSearch: keyboards?.current.hasSearch ?? hasSearch))
             return
         }
         if dictation.isVisible {
@@ -433,12 +457,14 @@ final class CompanionModel: ObservableObject {
             return
         }
         var parts: [String] = []
-        if recording { parts.append("Recording") }
-        if let stickyLayer { parts.append("\(Keycodes.layerName(stickyLayer)) on") }
-        if capsWord { parts.append("Caps Word") }
-        if let note { parts.append(note) }
-        if showBadge, !parts.isEmpty {
-            let color = recording ? Color.red : stickyLayer.map(Theme.layer) ?? (capsWord ? Theme.good : noteColor)
+        if showBadge {
+            if recording { parts.append("Recording") }
+            if let stickyLayer { parts.append("\(Keycodes.layerName(stickyLayer)) on") }
+            if capsWord { parts.append("Caps Word") }
+        }
+        let color = parts.isEmpty ? noteColor : recording ? Color.red : stickyLayer.map(Theme.layer) ?? Theme.good
+        if let note { parts.append(note) }  // a warning or a reminder, whatever the badge is set to
+        if !parts.isEmpty {
             overlay.showBadge(Badge(text: parts.joined(separator: " · "), color: color))
         } else {
             overlay.hide()
@@ -448,22 +474,15 @@ final class CompanionModel: ObservableObject {
     // MARK: Numbers on in chosen apps
 
     private func frontAppChanged(_ app: NSRunningApplication?) {
+        clipboard.frontAppChanged()
         guard let app, let id = app.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
         lastApp = AppRef(bundleID: id, name: app.localizedName ?? id)
         applyNumbersForFrontApp()
-        clipboard.frontAppChanged()
     }
 
     private func applyNumbersForFrontApp() {
-        guard let lastApp, session?.state == .ready else { return }
-        let wanted = numberApps.contains(lastApp)
-        if wanted && !numbersByApp {
-            numbersByApp = true
-            session.setLayer(Layout.numberLayer, on: true)
-        } else if !wanted && numbersByApp {
-            numbersByApp = false
-            session.setLayer(Layout.numberLayer, on: false)
-        }
+        guard let lastApp else { return }
+        keyboards?.setNumbers(numberApps.contains(lastApp))
     }
 
     func addNumberApp(_ app: AppRef) {
@@ -564,12 +583,20 @@ final class CompanionModel: ObservableObject {
         notebook?.hurry()
     }
 
+    /// For the popup test: whether anything has been on the screen yet.
+    var hasShownPopup: Bool { overlay.testState != nil }
+
     /// For the popup test: acts as if new totals arrived.
     func pretendTotals() { totalsVersion += 1 }
 
     /// The keymap to draw: the keyboard's, or the built-in sample if it has never connected.
     var shownKeymap: [[UInt16]] { keymap.isEmpty ? Sample.fullKeymap : keymap }
     var shownCols: Int { keymap.isEmpty ? Sample.cols : cols }
+    /// The same for the keyboard being typed on. The Toucan2 reports its keys in the Piantor's places.
+    var keymapInUse: [[UInt16]] {
+        guard isToucanInUse, let toucan = keyboards?.toucan, toucan.state == .ready else { return shownKeymap }
+        return toucan.keymap
+    }
     /// 36 keys when the keymap never uses the outer pinky column, else all 42.
     var shownKeys: [PhysicalKey] { Layout.keys(for: shownKeymap, cols: shownCols) }
 }

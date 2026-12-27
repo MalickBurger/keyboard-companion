@@ -106,7 +106,7 @@ public final class Notebook {
             session.askNotebook(Wire.notebookList(from: 0))
         } else if case let .waiting(page, _) = step {
             session.askNotebook(Wire.notebookList(from: page))
-        } else if step == .idle, now >= nextLook {
+        } else if step == .idle, now >= nextLook || nextLook > now + Self.lookEvery {  // or the clock was put back
             next()
         }
     }
@@ -146,7 +146,8 @@ public final class Notebook {
             let done = at + Wire.perFill
             session.askNotebook(done < data.count ? Wire.notebookFill(at: done, data.dropFirst(done)) : Wire.notebookSave(page: page))
         case let (.writing(page, name), .notebookSave(_, ok)):
-            if ok { step = .waiting(page, name) } else { rest() }
+            // Refused: it may have been stored already, when the first answer got lost. Look again.
+            if ok { step = .waiting(page, name) } else { step = .closed }
         case let (.waiting(page, name), .notebookList(_, _, found)) where found[page] == name:
             pages[page] = name
             writtenAt[name.day] = now
@@ -189,7 +190,7 @@ public final class Notebook {
         for name in store.pages(last: Self.days, titled: there[0] ?? 0, now: now) {
             if let version = there[name.day] {
                 guard version < name.version else { continue }
-                if name.day != 0, let at = writtenAt[name.day], now.timeIntervalSince(at) < Self.rewriteAfter { continue }
+                if name.day != 0, let at = writtenAt[name.day], abs(now.timeIntervalSince(at)) < Self.rewriteAfter { continue }
             }
             guard let page = place(for: name, newest: newest), let content = store.content(of: name),
                   let packed = Self.pack(content, as: name) else { continue }
@@ -203,11 +204,14 @@ public final class Notebook {
     }
 
     /// A free page: never used, replaced by a newer version, or from long ago. When there
-    /// is none the oldest day makes room, but only for a newer one.
+    /// is none the oldest day makes room, but only for a newer one. Of a day from long ago the last
+    /// version goes last, or the other Macs would take an earlier one for it.
     private func place(for name: PageName, newest: [Int: PageName]) -> Int? {
         let today = PageName.number(CountsStore.dayKey(now)) ?? 0
         let free = (0..<Wire.notebookPages).filter { page in
-            newest[page].map { $0.day != 0 && $0.day <= today - Self.days } ?? true
+            guard let name = newest[page] else { return true }
+            return name.day != 0 && name.day <= today - Self.days
+                && !pages.contains { $0.key != page && $0.value.mac == name.mac && $0.value.day == name.day }
         }
         if !free.isEmpty { return free[pick(free.count)] }
         let oldest = newest.filter { $0.value.day != 0 }.min { ($0.value.day, $0.key) < ($1.value.day, $1.key) }

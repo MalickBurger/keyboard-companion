@@ -155,14 +155,14 @@ public enum Firmware {
             let collected = OutputBuffer()
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
-                guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-                collected.append(text)
-                for line in text.split(separator: "\n") { log(String(line)) }
+                guard !data.isEmpty else { return }
+                collected.append(data)
+                for line in String(decoding: data, as: UTF8.self).split(separator: "\n") { log(String(line)) }
             }
             process.terminationHandler = { process in
                 pipe.fileHandleForReading.readabilityHandler = nil
                 let rest = pipe.fileHandleForReading.readDataToEndOfFile()
-                if let text = String(data: rest, encoding: .utf8) { collected.append(text) }
+                collected.append(rest)
                 continuation.resume(returning: (process.terminationStatus, collected.text))
             }
             do {
@@ -202,7 +202,7 @@ private final class RunningTool: @unchecked Sendable {
 
 private final class OutputBuffer: @unchecked Sendable {
     private let lock = NSLock()
-    private var buffer = ""
-    func append(_ text: String) { lock.lock(); buffer += text; lock.unlock() }
-    var text: String { lock.lock(); defer { lock.unlock() }; return buffer }
+    private var buffer = Data()
+    func append(_ data: Data) { lock.lock(); buffer += data; lock.unlock() }
+    var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: buffer, as: UTF8.self) }
 }

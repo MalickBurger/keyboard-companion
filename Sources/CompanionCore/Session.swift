@@ -18,6 +18,8 @@ public struct CollectedTotals: Equatable, Sendable {
     public var terms: [Int: Int] = [:]
     /// Every modifier shortcut and combo the keyboard has, with its uses since last asked.
     public var routes: [RouteUse] = []
+    /// How many the keyboard has: an answer may have got lost. Nil if it didn't say.
+    public var routesInAll: Int?
     /// Same-finger presses in a row, finger * 3 + jump; empty if the keyboard doesn't count them.
     public var sameFinger: [UInt16] = []
 
@@ -82,15 +84,24 @@ public final class KeyboardSession {
     /// Whether the app wants to do the next paste itself; told the same way.
     public var takesPaste = false
 
+    /// Whether the keyboard keeps totals for the app; it isn't asked for any if not.
+    public var counts = true
+    /// How often to say hello, in seconds: at every heartbeat, or less often to spare a battery.
+    public var helloEvery: TimeInterval = 0
+
     public var send: ([UInt8]) -> Bool
     public var changed: () -> Void = {}
+    /// Something was done on this keyboard, told before what it was. `asks`: it is for the app to act on.
+    public var used: (_ asks: Bool) -> Void = { _ in }
+    /// The keyboard is ready, or is back from another computer.
+    public var begun: () -> Void = {}
     /// Everything counted since the last collection.
     public var collected: (CollectedTotals) -> Void = { _ in }
     /// Totals the keyboard counted while the app wasn't listening. Save them before returning:
     /// on true the keyboard is told to clear them; on false it keeps them for the next time.
     public var awayCollected: (_ batch: UInt32, _ presses: [[UInt32]], _ holds: [[UInt32]]) -> Bool = { _, _, _ in false }
     /// Whether this batch of away totals was already saved (its clear didn't reach the keyboard).
-    public var awayAlreadySaved: (_ batch: UInt32) -> Bool = { _ in false }
+    public var awayAlreadySaved: (_ batch: UInt32, _ total: Int) -> Bool = { _, _ in false }
 
     /// V is held for the clipboard picker, or let go of; and a key was tapped meanwhile.
     public var pickerChanged: (_ open: Bool, _ plain: Bool, _ yours: Bool) -> Void = { _, _, _ in }
@@ -106,6 +117,9 @@ public final class KeyboardSession {
     private var queue: [[UInt8]] = []
     private var inFlight: [UInt8]?
     private var sentAt = Date.distantPast
+    private var saidHelloAt = Date.distantPast
+    /// What the keyboard wants to see on every report (see Wire.numberAt); 0 for none.
+    private var number: UInt8 = 0
     /// Keymap chunks and away totals still to come, as requests, so one that arrives twice (late,
     /// after it was asked for again) isn't taken for another.
     private var keymapWanted: Set<[UInt8]> = []
@@ -161,6 +175,7 @@ public final class KeyboardSession {
     private func reset() {
         queue = []
         inFlight = nil
+        number = 0
         layerCount = 0
         rows = 0
         cols = 0
@@ -187,12 +202,12 @@ public final class KeyboardSession {
     /// Call every few seconds: keeps the keyboard sending events and retries lost requests.
     public func heartbeat(now: Date = Date()) {
         guard state != .disconnected else { return }
-        if let request = inFlight, now.timeIntervalSince(sentAt) > 1.5 {
+        if let request = inFlight, abs(now.timeIntervalSince(sentAt)) > 1.5 {
             inFlight = nil
             if Self.counted.contains(request[1]) { countReplied() }
             if Self.retried.contains(request[1]) { queue.insert(request, at: 0) }  // safe to ask again
         }
-        if !queue.contains(where: { $0[1] == Wire.Command.hello.rawValue }) { enqueue(hello, now: now) }
+        if abs(now.timeIntervalSince(saidHelloAt)) >= helloEvery, !queue.contains(where: { $0[1] == Wire.Command.hello.rawValue }) { enqueue(hello, now: now) }
         pump(now: now)
     }
 
@@ -208,7 +223,7 @@ public final class KeyboardSession {
 
     /// Asks for the press totals; `collected` is called once all replies are in.
     public func collectCounts() {
-        guard state == .ready, !isCollecting else { return }
+        guard counts, state == .ready, !isCollecting else { return }
         let layers = min(layerCount, Wire.countedLayers)
         collection = CollectedTotals(layers: layers, positions: positions)
         var requests: [[UInt8]] = []
@@ -234,7 +249,7 @@ public final class KeyboardSession {
     /// Asks whether the keyboard holds away totals; they are fetched, handed to `awayCollected`
     /// and then cleared on the keyboard.
     public func checkAway() {
-        guard state == .ready, awayWanted.isEmpty,
+        guard counts, state == .ready, awayWanted.isEmpty,
               inFlight?[1] != Wire.Command.awaySummary.rawValue,
               !queue.contains(where: { $0[1] == Wire.Command.awaySummary.rawValue }) else { return }
         enqueue(Wire.awaySummary())
@@ -243,6 +258,7 @@ public final class KeyboardSession {
     private func becameReady() {
         state = .ready
         changed()
+        begun()
         checkAway()
     }
 
@@ -261,12 +277,12 @@ public final class KeyboardSession {
 
     /// Has the keyboard press Cmd + V. It goes ahead of anything waiting: you are looking at it.
     public func paste() {
-        guard state == .ready, send(Wire.paste()) else { return pasted(false) }
+        guard state == .ready, deliver(Wire.paste()) else { return pasted(false) }
     }
 
     /// The search was closed without a choice, or nothing was said.
     public func forgetPaste(_ what: Wire.Unpasted) {
-        if state == .ready { _ = send(Wire.paste(forget: what)) }
+        if state == .ready { _ = deliver(Wire.paste(forget: what)) }
     }
 
     /// Sends a request about the notebook; `notebookAnswered` gets the answer.
@@ -277,14 +293,23 @@ public final class KeyboardSession {
         pump(now: now)
     }
 
+    private func deliver(_ request: [UInt8]) -> Bool {
+        var report = request
+        if number != 0 { report[Wire.numberAt] = number }
+        return send(report)
+    }
+
     private func pump(now: Date = Date()) {
         guard inFlight == nil, !queue.isEmpty else { return }
         let request = queue.removeFirst()
-        if send(request) {
+        if request[1] == Wire.Command.hello.rawValue { saidHelloAt = now }
+        if deliver(request) {
             inFlight = request
             sentAt = now
         } else if Self.counted.contains(request[1]) {
             countReplied()
+        } else if Self.retried.contains(request[1]) || request[1] == Wire.Command.setLayer.rawValue {
+            queue.insert(request, at: 0)  // at the next heartbeat
         }
     }
 
@@ -293,28 +318,35 @@ public final class KeyboardSession {
         // Events can arrive at any time; replies answer the request in flight.
         switch message {
         case let .layers(top, layers):
+            used(false)
             topLayer = top
             layerState = layers
             changed()
             return
         case let .caps(on):
+            used(false)
             capsWord = on
             changed()
             return
         case let .recording(on):
+            used(false)
             recording = on
             changed()
             return
         case let .picker(open, plain, yours):
+            used(true)
             pickerChanged(open, plain, yours)
             return
         case let .pickerKey(position):
+            used(true)
             pickerKey(position)
             return
         case .search:
+            used(true)
             searchAsked()
             return
         case let .talk(on):
+            used(true)
             talkChanged(on)
             return
         case let .pasted(ok):
@@ -327,7 +359,7 @@ public final class KeyboardSession {
         let answered = inFlight.flatMap { Self.answers(report, $0) ? $0 : nil }
         if answered != nil { inFlight = nil }
         switch message {
-        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk, notebook, pictures):
+        case let .hello(version, layers, rows, cols, top, layers2, caps, recording, build, picker, search, talk, notebook, pictures, number):
             guard version == Wire.protocolVersion else {
                 state = .outdated(version)
                 changed()
@@ -343,6 +375,12 @@ public final class KeyboardSession {
             hasTalk = talk
             hasNotebook = notebook
             hasPictures = pictures
+            if number != self.number {
+                // It only listens to reports with its number on, so say hello again with this one.
+                self.number = number
+                if number != 0 { queue.insert(hello, at: 0) }
+                if state == .ready { begun() }
+            }
             if state != .ready && keymapWanted.isEmpty {
                 layerCount = layers
                 self.rows = rows
@@ -395,7 +433,7 @@ public final class KeyboardSession {
             if answered != nil { countReplied() }
         case let .awaySummary(batch, presses, holds, mask, layers):
             guard presses > 0 || holds > 0, awayWanted.isEmpty else { break }
-            if awayAlreadySaved(batch) {
+            if awayAlreadySaved(batch, Int(presses) + Int(holds)) {
                 queue.append(Wire.awayClear(batch: batch))
                 break
             }
@@ -427,6 +465,7 @@ public final class KeyboardSession {
             guard answered != nil else { break }
             countsRoutes = true
             collection.routes += entries
+            collection.routesInAll = total
             if (chunk + 1) * Wire.routesPerChunk < total, isCollecting {
                 countRepliesLeft += 1
                 queue.append(Wire.routes(chunk: chunk + 1))

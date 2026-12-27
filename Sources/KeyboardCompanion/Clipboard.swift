@@ -19,11 +19,14 @@ final class ClipboardModel: ObservableObject {
         var newestIsFirst: Bool
         var plain = false
         var tapped: [ClipboardKeys.Slot] = []
+        /// On the last key of the recent ones; nil while it isn't switched on.
+        var download: NewestDownload.Found?
         /// An ordinary paste is over before the popup shows.
         var visible = false
 
         func clip(_ slot: ClipboardKeys.Slot) -> Clip? {
-            switch slot {
+            if slot == ClipboardKeys.download, let download { return download.newest?.clip }
+            return switch slot {
             case let .recent(at): recent.indices.contains(at) ? recent[at] : nil
             case let .pinned(at): pinned.indices.contains(at) ? pinned[at] : nil
             }
@@ -47,6 +50,7 @@ final class ClipboardModel: ObservableObject {
     var forgetPaste: () -> Void = {}
     /// Gets a picture into a terminal, as the path of a file.
     let pictures: Pictures
+    let downloads: NewestDownload
     /// Whether the next ordinary paste is this app's to do: a picture, going to a terminal. The
     /// keyboard is told ahead, because it pastes the moment you let go of V.
     private(set) var takesPaste = false
@@ -58,10 +62,18 @@ final class ClipboardModel: ObservableObject {
     /// before that: it would be taken for deleted.
     private var restored = false
     private var loading = false
+    /// The copies were deleted while they were still being read.
+    private var dropped = false
     private let demo: Bool
     private var seen: Int
+    /// The count at which there were types but nothing in them.
+    private var unread: Int?
     /// The kept copy that is on the clipboard now; nil if what is there wasn't kept.
     private var current: UUID?
+    /// The name of the app in front, and the one copies are named after: until the first look after
+    /// a switch, that is the app you left.
+    var frontApp: () -> String? = { NSWorkspace.shared.frontmostApplication?.localizedName }
+    private lazy var copiedIn = frontApp()
     private var timer: Timer?
     private var showTask: Task<Void, Never>?
     private var pasting: Task<Void, Never>?
@@ -73,9 +85,11 @@ final class ClipboardModel: ObservableObject {
     static let focusGap = 0.12
     private(set) var searchPanel: SearchPanel?
 
-    init(pasteboard: NSPasteboard = .general, store: ClipboardStore? = nil, pictures: Pictures? = nil, on: Bool? = nil, demo: Bool = false) {
+    init(pasteboard: NSPasteboard = .general, store: ClipboardStore? = nil, pictures: Pictures? = nil, downloads: NewestDownload? = nil,
+         on: Bool? = nil, demo: Bool = false) {
         self.pasteboard = pasteboard
         self.pictures = pictures ?? Pictures(on: demo ? true : nil, demo: demo)
+        self.downloads = downloads ?? NewestDownload()
         self.store = store
         self.demo = demo
         seen = pasteboard.changeCount
@@ -84,6 +98,11 @@ final class ClipboardModel: ObservableObject {
         store?.trouble = { [weak self] problem in Task { @MainActor in self?.saveProblem = problem } }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in store?.finish() }
         self.pictures.changed = { [weak self] in self?.reconsider() }
+        self.downloads.changed = { [weak self] in
+            guard let self, picker?.download != nil else { return }
+            picker?.download = self.downloads.found
+            if picker?.visible == true { pickerRedrawn() }
+        }
         if isOn {
             watch()
             load()
@@ -104,9 +123,11 @@ final class ClipboardModel: ObservableObject {
 
     private func loaded(_ before: ClipboardHistory?) {
         loading = false
+        defer { dropped = false }
         guard isOn else { return }  // switched off meanwhile
         isLocked = before == nil
-        guard let before else { return }
+        guard var before else { return }
+        if dropped { before.clear() }
         restored = true
         history.restore(before)
     }
@@ -149,6 +170,7 @@ final class ClipboardModel: ObservableObject {
         } else {
             timer?.invalidate()
             timer = nil
+            dropped = loading
             // Off means nothing is kept: the copies go from the disk as well. The pins stay there.
             store?.save(recent: [], pinned: restored ? history.pinned : nil)
             restored = false
@@ -201,30 +223,38 @@ final class ClipboardModel: ObservableObject {
         checkAccess()
         let count = pasteboard.changeCount
         guard count != seen else { return }
-        seen = count
         current = nil
-        guard access == .allowed, let clip = read() else { return }
-        current = history.add(clip)
+        // Emptied, with nothing written yet: writing doesn't change the count, so look again.
+        guard pasteboard.types?.isEmpty == false else { return }
+        let clip = access == .allowed ? read() : nil
+        // Some apps name the types first and write the contents after, which doesn't change the count either: one more look.
+        if clip == nil, unread != count {
+            unread = count
+            return
+        }
+        seen = count
+        if let clip { current = history.add(clip) }
     }
 
     /// Another app came to the front.
     func frontAppChanged() {
+        defer { copiedIn = frontApp() }
         guard isOn else { return }
         watch()
         look()
     }
 
     private func reconsider() {
-        let now = isWorking && pictures.isOn && currentPicture != nil && pictures.terminalInFront()
+        let now = isWorking && pictures.isOn && currentParcel != nil && pictures.terminalInFront()
         guard now != takesPaste else { return }
         takesPaste = now
         takesPasteChanged()
     }
 
-    /// The picture that is on the clipboard now, if it is one that was kept.
-    private var currentPicture: Clip? {
+    /// The picture or files on the clipboard now, if that copy was kept.
+    private var currentParcel: Clip? {
         guard let current, let clip = history.recent.first(where: { $0.id == current }) ?? history.pinned.lazy.compactMap({ $0 }).first(where: { $0.id == current }) else { return nil }
-        return clip.kind == .image ? clip : nil
+        return clip.needsPath ? clip : nil
     }
 
     private func read() -> Clip? {
@@ -233,14 +263,15 @@ final class ClipboardModel: ObservableObject {
         let items = (pasteboard.pasteboardItems ?? []).map { item in
             let types = Clip.worthKeeping(of: item.types.map(\.rawValue))
             return Dictionary(uniqueKeysWithValues: types.compactMap { type in
-                item.data(forType: NSPasteboard.PasteboardType(type)).map { (type, $0) }
+                item.data(forType: NSPasteboard.PasteboardType(type)).map { (type, type == Clip.file ? Clip.byPath($0) : $0) }
             })
         }
-        return Clip(items: items, app: NSWorkspace.shared.frontmostApplication?.localizedName)
+        return Clip(items: items, app: copiedIn)
     }
 
     /// Puts a copy on the clipboard, whole or only its words.
     func put(_ clip: Clip, plain: Bool = false) {
+        look()  // what was copied a moment ago would be lost
         let items: [[String: Data]] = if plain, let text = clip.text, clip.kind != .files { [[Clip.plain: Data(text.utf8)]] } else { clip.items }
         pasteboard.clearContents()
         pasteboard.writeObjects(items.map { types in
@@ -259,8 +290,9 @@ final class ClipboardModel: ObservableObject {
         showTask?.cancel()
         if open {
             look()  // something copied less than half a second ago
+            downloads.refresh()
             picker = Picker(recent: Array(history.recent.prefix(ClipboardHistory.recentOnKeys)), pinned: history.pinned,
-                            newestIsFirst: current != nil && current == history.recent.first?.id)
+                            newestIsFirst: current != nil && current == history.recent.first?.id, download: downloads.isOn ? downloads.found : nil)
             showTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(Self.showDelay))
                 guard !Task.isCancelled, let self, picker != nil else { return }
@@ -284,6 +316,7 @@ final class ClipboardModel: ObservableObject {
     func pickerKey(position: Int, cols: Int) {
         guard let open = picker else { return }
         if let slot = ClipboardKeys.slot(position: position, cols: cols) {
+            if slot == ClipboardKeys.download, let download = open.download { return pasteDownload(download) }
             guard let clip = open.clip(slot) else { return }  // nothing on that key
             picker?.tapped.append(slot)
             let plain = open.plain
@@ -294,16 +327,24 @@ final class ClipboardModel: ObservableObject {
         if open.visible { pickerRedrawn() }
     }
 
+    private func pasteDownload(_ download: NewestDownload.Found) {
+        guard download.newest != nil || download == .looking else { return }  // the key may come before the folder has been read
+        picker?.tapped.append(ClipboardKeys.download)
+        paste { [weak self] in
+            guard let self, let newest = await downloads.newest() else { return Afterwards(gap: 0, presses: false) {} }
+            history.add(newest.clip)  // a copy like any other from here on
+            return offer(newest.clip)
+        }
+        if picker?.visible == true { pickerRedrawn() }
+    }
+
     /// Num while V is held: a window to find any copy by its words. `shown: false` is for the tests,
     /// which mustn't take the keyboard from you.
     func openSearch(shown: Bool = true) {
         showTask?.cancel()
         closePicker()
         look()
-        if let old = searchPanel {
-            searchPanel = nil
-            old.orderOut(nil)
-        }
+        searchPanel?.makeRoom()
         let panel = SearchPanel(search: ClipboardSearch(history: history)) { [weak self] choice, plain in
             self?.searchPanel = nil
             guard let self else { return }
@@ -315,14 +356,14 @@ final class ClipboardModel: ObservableObject {
         if shown { panel.open() }
     }
 
-    /// What is on the clipboard now: a picture as the window in front can take it, anything else as
+    /// What is on the clipboard now: a picture or files as the window in front can take it, anything else as
     /// it is or without its formatting. Something marked private is pasted as it is: putting it back
     /// as ordinary text would take the mark off.
     private func pasteNewest(plain: Bool) {
         paste { [weak self] in
             guard let self else { return nil }
             look()  // the keyboard may have gone by what was there a moment ago
-            if let picture = currentPicture { return offer(picture) }
+            if let parcel = currentParcel { return offer(parcel) }
             guard plain, !Clip.isPrivate(types: (pasteboard.types ?? []).map(\.rawValue)), let clip = read() else { return nil }
             let kept = current
             put(clip, plain: true)
@@ -331,12 +372,19 @@ final class ClipboardModel: ObservableObject {
         }
     }
 
-    /// Puts a copy on the clipboard for the window in front. For a picture and a terminal that is a
-    /// path, and the picture itself follows once that has been pasted.
+    /// Puts a copy on the clipboard for the window in front. For a picture or files and a terminal that
+    /// is a path, and the copy itself follows once that has been pasted.
     private func offer(_ clip: Clip, plain: Bool = false) -> Afterwards? {
-        guard let path = pictures.text(for: clip) else {
+        look()  // what was copied a moment ago would be lost
+        let path: String
+        switch pictures.paste(for: clip) {
+        case let .text(text): path = text
+        case .asItIs:
             put(clip, plain: plain)
             return nil
+        case .nothing:
+            if clip.id != current { put(clip) }
+            return Afterwards(gap: 0, presses: false) {}
         }
         let mine = putPassing(path)
         return Afterwards(gap: Self.dictatedGap) { [weak self] in
@@ -362,18 +410,21 @@ final class ClipboardModel: ObservableObject {
     /// What is left to do once a paste has been read, and how long that may take.
     private struct Afterwards {
         var gap: Double
+        /// False when there is nothing to paste after all.
+        var presses = true
         var then: @MainActor () -> Void
     }
 
     /// One paste at a time: the clipboard is changed, the keyboard presses Cmd + V, and the app in
     /// front gets a moment to read it.
-    private func paste(after delay: Double = 0, _ prepare: @escaping @MainActor () -> Afterwards?) {
+    private func paste(after delay: Double = 0, _ prepare: @escaping @MainActor () async -> Afterwards?) {
         let before = pasting
         pasting = Task { @MainActor [weak self] in
             await before?.value
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            let after = prepare()
+            let after = await prepare()
             self?.refused = false
+            guard after?.presses != false else { return self?.forgetPaste() ?? () }
             self?.pressPaste()
             try? await Task.sleep(for: .seconds(after?.gap ?? Self.pasteGap))
             after?.then()
@@ -397,7 +448,7 @@ final class ClipboardModel: ObservableObject {
     /// Called as you start to talk, when a slow clipboard holds nobody up.
     func rememberBefore() {
         look()  // something copied less than half a second ago
-        before = snapshot()
+        if let now = snapshot() { before = now }  // not if the words from a moment ago are still there
     }
 
     /// nil if it can't come back: this app may not read it, or it is marked private. A password
@@ -416,6 +467,7 @@ final class ClipboardModel: ObservableObject {
     func pasteDictated(_ text: String) {
         paste { [weak self] in
             guard let self else { return nil }
+            look()  // what was copied a moment ago belongs in the history
             if before?.count != pasteboard.changeCount { before = snapshot() }
             let mine = putPassing(text)
             return Afterwards(gap: Self.dictatedGap) { [weak self] in
@@ -444,6 +496,7 @@ final class ClipboardModel: ObservableObject {
     func unpin(slot: Int) { history.unpin(slot: slot) }
     func remove(_ clip: Clip) { history.remove(clip.id) }
     func clear() {
+        dropped = loading
         if !restored { store?.save(recent: [], pinned: nil) }  // locked: they can still be deleted
         history.clear()
     }
@@ -455,8 +508,9 @@ final class ClipboardModel: ObservableObject {
     // MARK: Sample
 
     static func sample() -> ClipboardModel {
-        let model = ClipboardModel(pasteboard: .withUniqueName(), on: true, demo: true)
         let now = Date()
+        let latest = Downloads.clip(of: URL(fileURLWithPath: "/Users/sam/Downloads/Quarterly report.pdf")).map { Downloads.Newest(clip: $0, addedAt: now.addingTimeInterval(-2 * 60)) }
+        let model = ClipboardModel(pasteboard: .withUniqueName(), downloads: NewestDownload(on: true, found: latest.map { .file($0) } ?? .nothing), on: true, demo: true)
         func add(_ text: String, _ app: String, _ minutes: Double) {
             if let clip = Clip(text: text, copiedAt: now.addingTimeInterval(-minutes * 60), app: app) { model.history.add(clip) }
         }
@@ -496,7 +550,7 @@ final class ClipboardModel: ObservableObject {
 
     /// For the preview pictures: V held long enough for the popup.
     func pretendPicker(plain: Bool = false, tapped: [ClipboardKeys.Slot] = []) -> Picker {
-        Picker(recent: Array(history.recent.prefix(ClipboardHistory.recentOnKeys)), pinned: history.pinned, newestIsFirst: true, plain: plain, tapped: tapped, visible: true)
+        Picker(recent: Array(history.recent.prefix(ClipboardHistory.recentOnKeys)), pinned: history.pinned, newestIsFirst: true, plain: plain, tapped: tapped, download: downloads.isOn ? downloads.found : nil, visible: true)
     }
 }
 
@@ -529,7 +583,8 @@ struct PickerOverlay: View {
                 ForEach(keys, id: \.self) { key in
                     if let slot = ClipboardKeys.slot(for: key) {
                         PickerCell(clip: picker.clip(slot), letter: letter(key), pinned: isPin(slot),
-                                   newest: slot == .recent(0) && picker.newestIsFirst && picker.tapped.isEmpty, tapped: picker.tapped.contains(slot))
+                                   newest: slot == .recent(0) && picker.newestIsFirst && picker.tapped.isEmpty, tapped: picker.tapped.contains(slot),
+                                   download: slot == ClipboardKeys.download ? picker.download : nil)
                             .frame(width: cell.width - 6, height: cell.height - 6)
                             .offset(x: (key.x - left) * cell.width, y: key.y * cell.height)
                     }
@@ -598,11 +653,15 @@ private struct PickerCell: View {
     let pinned: Bool
     let newest: Bool
     let tapped: Bool
+    let download: NewestDownload.Found?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             KeyFace(edge: tapped ? Theme.good : newest ? Color.white.opacity(0.75) : Theme.keyEdge, radius: 10, empty: clip == nil)
-            if let clip {
+            if let download {
+                DownloadFace(found: download).padding(.leading, 28).padding(.trailing, 8).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if let clip {
                 ClipFace(clip: clip).padding(.leading, 28).padding(.trailing, 8).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -617,6 +676,27 @@ private struct PickerCell: View {
             .frame(width: 16)
             .padding(.leading, 7)
             .padding(.top, 7)
+        }
+    }
+}
+
+/// The newest download: its name, and when it came.
+private struct DownloadFace: View {
+    let found: NewestDownload.Found
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.down.circle").font(.system(size: 11, weight: .medium))
+                if let newest = found.newest { Text(newest.addedAt.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))).font(.system(size: 10)).lineLimit(1) }
+            }
+            .foregroundStyle(.secondary)
+            switch found {
+            case let .file(newest): Text(newest.clip.preview()).font(.system(size: 11)).lineLimit(2).truncationMode(.middle)
+            case .looking: EmptyView()
+            case .nothing: Text("No downloads").font(.system(size: 11)).foregroundStyle(.secondary)
+            case .denied: Text("macOS doesn't allow it").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+            }
         }
     }
 }
@@ -670,6 +750,7 @@ enum Thumbnails {
 struct ClipboardView: View {
     @EnvironmentObject private var model: CompanionModel
     @ObservedObject var clipboard: ClipboardModel
+    @ObservedObject var downloads: NewestDownload
     @State private var query = ""
     /// Both of these delete copies for good, so they ask first.
     private enum Question { case off, clear }
@@ -693,16 +774,19 @@ struct ClipboardView: View {
                 Notice(tone: .warning, text: "macOS has to allow this once. Under “Paste from Other Apps”, choose Allow for Keyboard Companion. Nothing is kept until then.",
                        button: "Open System Settings") { ClipboardModel.openPrivacySettings() }
             } else if clipboard.isLocked {
-                Notice(tone: .warning, text: "Your saved copies are still locked, because macOS wasn't allowed to give this app their key. New ones are kept only until the app quits.",
+                Notice(tone: .warning, text: "Your saved copies are still locked, because macOS didn't give this app the key that opens them. New ones are kept only until the app quits.",
                        button: "Try again") { clipboard.load() }
             } else if let problem = clipboard.saveProblem {
                 Notice(tone: .warning, text: "New copies can't be saved, so they are kept only until the app quits: \(problem)")
+            } else if clipboard.isOn, downloads.isOn, downloads.isDenied {
+                Notice(tone: .warning, text: "macOS doesn't let this app look in your Downloads folder. Under “Files & Folders”, switch Downloads on for Keyboard Companion.",
+                       button: "Open System Settings") { NewestDownload.openPrivacySettings() }
             } else if clipboard.isOn, model.isReady, !model.hasPicker {
                 Notice(tone: .info, text: "Copies are being kept. The keyboard needs its new firmware before it can show them.", button: "Firmware") { model.section = .update }
             } else if clipboard.isOn, model.isReady, !model.hasSearch {
                 Notice(tone: .info, text: "The keyboard needs its new firmware before Num can open the search.", button: "Firmware") { model.section = .update }
             } else if clipboard.isOn, model.isReady, !model.hasPictures {
-                Notice(tone: .info, text: "The keyboard needs its new firmware for \(grab ?? "screenshots") and for pasting pictures into a terminal.", button: "Firmware") { model.section = .update }
+                Notice(tone: .info, text: "The keyboard needs its new firmware for \(grab ?? "screenshots") and for pasting pictures and files into a terminal.", button: "Firmware") { model.section = .update }
             } else if let grab, model.isReady, model.hasPictures, !shortcutIsSet {
                 Notice(tone: .warning, text: "\(grab) presses ⌃⇧⌘4, which takes no screenshot on this Mac. Under Keyboard Shortcuts, Screenshots, set “Copy picture of selected area to the clipboard” to ⌃⇧⌘4.",
                        button: "Open System Settings") { ScreenshotShortcut.openSettings() }
@@ -712,6 +796,7 @@ struct ClipboardView: View {
                 VStack(spacing: Theme.gap) {
                     pinned.fixedSize(horizontal: false, vertical: true)
                     PicturesCard(pictures: clipboard.pictures, hold: hold, isOn: clipboard.isOn).fixedSize(horizontal: false, vertical: true)
+                    DownloadCard(download: downloads, key: letter(ClipboardKeys.download), isOn: clipboard.isOn).fixedSize(horizontal: false, vertical: true)
                     Card(title: "What is kept") {
                         Text("Your last \(ClipboardHistory.limit.formatted()) copies and your pins, encrypted on this Mac. The key is in your keychain, so no other app can read them without macOS asking you. Time Machine leaves them out.\n\nPasswords aren't kept at all when the app you copy them from marks them as private, as most password managers do.\n\nSwitching the history off deletes the copies. Pins stay.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -722,9 +807,13 @@ struct ClipboardView: View {
         }
         .onAppear {
             clipboard.checkAccess()
+            downloads.refresh()
             checkShortcut()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in checkShortcut() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            downloads.refresh()
+            checkShortcut()
+        }
         .confirmationDialog(asking == .off ? "Switch the history off and delete your copies?" : "Delete all your copies?",
                             isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { question in
             Button(question == .off ? "Switch off and delete" : "Delete", role: .destructive) {
@@ -758,7 +847,7 @@ struct ClipboardView: View {
             if shown.isEmpty, !clipboard.history.recent.isEmpty {
                 Text("No copy has all of these words.").font(.callout).foregroundStyle(.secondary)
             }
-            let onKeys = clipboard.history.recent.prefix(ClipboardHistory.recentOnKeys).map(\.id)
+            let onKeys = clipboard.history.recent.prefix(ClipboardHistory.recentOnKeys - (downloads.isOn ? 1 : 0)).map(\.id)
             VStack(spacing: 2) {
                 ForEach(shown) { clip in
                     ClipRow(letter: onKeys.firstIndex(of: clip.id).map { letter(.recent($0)) } ?? "", clip: clip, words: words, detail: clip.origin) {

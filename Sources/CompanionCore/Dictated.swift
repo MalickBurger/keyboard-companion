@@ -29,11 +29,11 @@ public enum Dictated {
         return follows ? " " + text : text
     }
 
-    /// Whole words only, in capitals or not, and with any space or hyphen between them.
+    /// Whole words only (don't is one), in capitals or not, and with any space or hyphen between them.
     private static func apply(_ fix: WordFix, to text: String) -> String {
         let words = fix.heard.split(whereSeparator: { $0 == " " || $0 == "-" }).map { NSRegularExpression.escapedPattern(for: String($0)) }
         guard !words.isEmpty,
-              let pattern = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + words.joined(separator: "[ -]") + "(?![\\p{L}\\p{N}])", options: .caseInsensitive) else { return text }
+              let pattern = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + words.joined(separator: "[ -]") + "(?![\\p{L}\\p{N}]|['’]t\\b)", options: .caseInsensitive) else { return text }
         return pattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: NSRegularExpression.escapedTemplate(for: fix.write))
     }
 }

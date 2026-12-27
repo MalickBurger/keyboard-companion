@@ -39,6 +39,21 @@ private final class NoMicrophone: SoundSource, @unchecked Sendable {
     func stop() {}
 }
 
+/// Has started, but no sound has come in yet, as with a headset that takes a moment. Notes when it started.
+private final class SlowMicrophone: SoundSource, @unchecked Sendable {
+    private(set) var started: Date?
+    func start(_ heard: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws { started = Date() }
+    func stop() {}
+}
+
+/// Another app's clipboard contents that take a second to hand over.
+private final class SlowContents: NSObject, NSPasteboardItemDataProvider {
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        Thread.sleep(forTimeInterval: 1)
+        item.setData(Data([1]), forType: type)
+    }
+}
+
 /// Plays dictation through, from the talk key to the paste: the Mac's own voice speaks into a file,
 /// which takes the place of the microphone, and the clipboard is one of its own.
 @MainActor
@@ -145,6 +160,10 @@ enum DictationTest {
         check(pasted.count == 2 && pasted[0].contains("kitchen") && pasted[1].contains("garden"), "both are pasted, in order", "\(pasted)")
         spin(0.9)
         check(board.string(forType: .string) == "copied before", "and the clipboard still comes back")
+        say(one)
+        say(two)  // the key goes down while the first words are still there to be read
+        spin(0.9)
+        check(board.string(forType: .string) == "copied before", "also when you go on the moment the words land", board.string(forType: .string) ?? "nothing")
 
         pasted = []
         source = SpokenFile(nil)
@@ -161,6 +180,36 @@ enum DictationTest {
         check(dictation.phase == .message("No microphone found") && forgotten == 2, "without a microphone the popup says so")
         wait(6) { dictation.phase == .idle }
         check(dictation.phase == .idle, "and goes by itself")
+
+        let slow = SlowMicrophone(), contents = SlowContents(), item = NSPasteboardItem()
+        item.setString("cells", forType: .string)
+        item.setDataProvider(contents, forTypes: [NSPasteboard.PasteboardType("com.example.slow")])
+        board.clearContents()
+        board.writeObjects([item])
+        source = slow
+        let pressed = Date()
+        dictation.talk(true)
+        wait(3) { slow.started != nil }
+        dictation.talk(false)
+        check(slow.started.map { $0.timeIntervalSince(pressed) < 0.5 } == true, "a slow clipboard doesn't hold up the microphone")
+        wait(4) { forgotten > 2 }
+        check(forgotten == 3 && dictation.phase == .message("Didn't hear any words"), "letting go before there was any sound ends it", "\(dictation.phase)")
+        pasted = []
+        say(two)
+        check(pasted.first?.contains("garden") == true, "and what you say next is pasted", "\(pasted)")
+        spin(0.9)
+
+        copy("copied before")
+        pasted = []
+        dictation.paste = {
+            board.clearContents()
+            board.setString("copied just before the words", forType: .string)
+            clipboard.pasteDictated($0)
+        }
+        say(two)
+        dictation.paste = { clipboard.pasteDictated($0) }
+        spin(0.9)
+        check(board.string(forType: .string) == "copied just before the words" && clipboard.history.recent.first?.text == "copied just before the words", "a copy from just before the words is put back and kept", "\(clipboard.history.recent.prefix(2).map { $0.text ?? "?" })")
 
         copy("hunter2", mark: "org.nspasteboard.ConcealedType")
         say(two)

@@ -56,14 +56,23 @@ public struct Clip: Identifiable, Equatable, Codable, Sendable {
 
     public var picture: Data? { items.first.flatMap { item in Self.pictures.lazy.compactMap { item[$0] }.first } }
 
-    public var fileNames: [String] {
-        items.compactMap { $0[Self.file] }.compactMap { URL(dataRepresentation: $0, relativeTo: nil)?.lastPathComponent }
+    /// Finder names a file by its number on the disk, which most apps change when they save it. Its
+    /// path stays.
+    public static func byPath(_ file: Data) -> Data {
+        guard let url = URL(dataRepresentation: file, relativeTo: nil), url.isFileURL else { return file }
+        return Data(url.absoluteString.utf8)
     }
+
+    public var files: [URL] { items.compactMap { $0[Self.file] }.compactMap { URL(dataRepresentation: $0, relativeTo: nil) } }
+    public var fileNames: [String] { files.map(\.lastPathComponent) }
+    /// A terminal can't take it as it is.
+    public var needsPath: Bool { kind == .image || kind == .files }
 
     public var kind: Kind {
         if items.contains(where: { $0[Self.file] != nil }) { return .files }
         if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            let isLink = !text.contains(where: \.isWhitespace) && (text.hasPrefix("https://") || text.hasPrefix("http://"))
+            // The start first: looking for a space takes long in megabytes without one.
+            let isLink = (text.hasPrefix("https://") || text.hasPrefix("http://")) && !text.contains(where: \.isWhitespace)
             return isLink ? .link : .text
         }
         return picture != nil ? .image : .text
@@ -219,7 +228,11 @@ public struct ClipboardHistory: Sendable {
     private mutating func trim() {
         if recent.count > Self.limit { recent.removeLast(recent.count - Self.limit) }
         var total = 0
-        recent = recent.filter { total += $0.bytes; return total <= Self.largestInAll }
+        recent = recent.filter { clip in  // what doesn't fit goes, not everything older with it
+            guard total + clip.bytes <= Self.largestInAll else { return false }
+            total += clip.bytes
+            return true
+        }
         tidy()
     }
 
@@ -284,4 +297,7 @@ public enum ClipboardKeys {
     }
 
     public static func key(for slot: Slot) -> PhysicalKey? { Layout.keys.first { Self.slot(for: $0) == slot } }
+
+    /// The newest download takes the last of the recent copies' keys, when it is switched on.
+    public static let download = Slot.recent(ClipboardHistory.recentOnKeys - 1)
 }

@@ -6,12 +6,13 @@ import SwiftUI
 
 struct MenuLabel: View {
     @ObservedObject var model: CompanionModel
+    @ObservedObject var waiting: WaitingClaude
 
     var body: some View {
         if let layer = model.stickyLayer {
             Text(Keycodes.layerName(layer).uppercased())
         } else {
-            Image(systemName: model.isReady ? "keyboard.fill" : "keyboard")
+            Image(nsImage: MenuIcon.image(isReady: model.isAnyReady, waiting: waiting.count))
         }
     }
 }
@@ -148,7 +149,7 @@ struct LayerOverlay: View {
 
     @MainActor init(layer: Int, model: CompanionModel) {
         self.layer = layer
-        content = KeymapContent(model: model)
+        content = KeymapContent(model: model, inUse: true)
     }
 
     var body: some View {

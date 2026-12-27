@@ -2,13 +2,18 @@ import AppKit
 import CompanionCore
 import SwiftUI
 
-/// Gets a copied picture into a terminal, which only takes text: the picture becomes a file, on this
-/// Mac or on the machine the terminal is connected to, and its path is what gets pasted.
+/// Gets a copied picture or file into a terminal, which only takes text: what gets pasted is a path. A
+/// picture becomes a file first. When the terminal is connected to another machine, the file goes there.
 @MainActor
 final class Pictures: ObservableObject {
     @Published private(set) var isOn: Bool
-    /// A picture is on its way to this machine, has arrived there, or didn't make it.
-    enum News: Equatable { case sending(String), sent(String), failed(String, why: String) }
+    enum Parcel: Equatable { case picture, file(String), files(Int) }
+    /// Something is on its way to a machine, has arrived there, or didn't make it; or it wasn't sent at all.
+    /// The last three are about what you pick on the screen to open (Opener.swift).
+    enum News: Equatable {
+        case sending(Parcel, to: String), sent(Parcel, to: String), failed(Parcel, to: String, why: String), refused(String)
+        case opening(String, from: String), opened(String, from: String), notOpened(String, from: String?, why: String)
+    }
     var news: (News) -> Void = { _ in }
     /// Switched on or off.
     var changed: () -> Void = {}
@@ -19,19 +24,23 @@ final class Pictures: ObservableObject {
     /// Sends a file to a machine: nil once it is there, else what went wrong.
     var send: @Sendable (_ file: URL, _ path: String, _ login: Terminals.Login) async -> String? = { await Pictures.overSSH($0, to: $1, at: $2) }
 
+    /// The most that is sent at once: more would keep you waiting.
+    nonisolated static let most = 100_000_000, mostFiles = 20
     /// How long the files stay.
     nonisolated static let kept: TimeInterval = 24 * 60 * 60
     /// Short, and the same on every machine. The names can't be guessed, and nobody else can read the files.
     nonisolated static let folder = "/tmp"
     nonisolated static let prefix = "keyboard-companion-"
-    private let folder: String
+    let folder: String
+    private let kept: TimeInterval
     private let demo: Bool
 
-    init(folder: String = Pictures.folder, on: Bool? = nil, demo: Bool = false) {
+    init(folder: String = Pictures.folder, kept: TimeInterval = Pictures.kept, on: Bool? = nil, demo: Bool = false) {
         self.folder = folder
+        self.kept = kept
         self.demo = demo
         isOn = on ?? (UserDefaults.standard.object(forKey: "picturesAsPaths") as? Bool ?? true)
-        if !demo { tidy() }
+        if !demo { tidy(forgetting: true) }
     }
 
     func setOn(_ on: Bool) {
@@ -40,31 +49,90 @@ final class Pictures: ObservableObject {
         changed()
     }
 
-    /// The text to paste for this picture into the window in front; nil if it can be pasted as it is.
-    /// It is there at once: another machine gets the picture in the seconds after, while you type.
-    func text(for clip: Clip) -> String? {
-        guard isOn, clip.kind == .image, terminalInFront(), let place = place(), let (data, ending) = Self.file(clip) else { return nil }
-        let name = Self.prefix + UUID().uuidString.prefix(8).lowercased() + "." + ending
+    /// What to paste into the window in front: this text, the copy itself, or nothing, and then a note says why.
+    enum Paste: Equatable { case text(String), asItIs, nothing }
+
+    /// It is there at once: another machine gets the file in the seconds after, while you type.
+    func paste(for clip: Clip) -> Paste {
+        guard isOn, clip.needsPath, terminalInFront(), let place = place() else { return .asItIs }
+        return clip.kind == .files ? paste(clip.files, to: place) : pastePicture(clip, to: place)
+    }
+
+    // The space after a path keeps what you type next apart from it.
+
+    private func pastePicture(_ clip: Clip, to place: Terminals.Place) -> Paste {
+        guard let (data, ending) = Self.file(clip) else { return .asItIs }
+        let name = Self.prefix + Self.mark() + "." + ending
         let here = URL(fileURLWithPath: folder).appendingPathComponent(name)
-        // The space keeps what you type next apart from the path.
+        guard Self.write(data, to: here) else { return .asItIs }
         switch place {
         case .thisMac:
-            guard Self.write(data, to: here) else { return nil }
             tidy()
-            forget(here, after: Self.kept)
-            return here.path + " "
+            forget(here)
+            return .text(here.path + " ")
         case let .machine(login):
-            guard Self.write(data, to: here) else { return nil }
             let there = Self.folder + "/" + name
-            news(.sending(login.name))
-            Task { [send, weak self] in
-                let trouble = await send(here, there, login)
-                try? FileManager.default.removeItem(at: here)
-                self?.news(trouble.map { .failed(login.name, why: $0) } ?? .sent(login.name))
-            }
-            return there + " "
+            post([(here, there)], .picture, to: login) { try? FileManager.default.removeItem(at: here) }
+            return .text(there + " ")
         }
     }
+
+    private func paste(_ files: [URL], to place: Terminals.Place) -> Paste {
+        switch place {
+        case .thisMac:
+            // A line break in a name could run what you were typing.
+            guard !files.contains(where: { $0.path.unicodeScalars.contains { $0.properties.generalCategory == .control } }) else { return .asItIs }
+            return .text(files.map { Terminals.quoted($0.path) + " " }.joined())
+        case let .machine(login):
+            if let why = Self.objection(to: files) {
+                news(.refused(why))
+                return .nothing
+            }
+            let parcels = files.map { (file: $0, path: Self.folder + "/" + Self.name(for: $0.lastPathComponent)) }
+            post(parcels, files.count == 1 ? .file(files[0].lastPathComponent) : .files(files.count), to: login)
+            return .text(parcels.map { $0.path + " " }.joined())
+        }
+    }
+
+    /// One after the other. The first that doesn't get there stops the rest.
+    private func post(_ parcels: [(file: URL, path: String)], _ what: Parcel, to login: Terminals.Login, afterwards: @escaping @Sendable () -> Void = {}) {
+        news(.sending(what, to: login.name))
+        Task { [send, weak self] in
+            var trouble: String?
+            for parcel in parcels where trouble == nil { trouble = await send(parcel.file, parcel.path, login) }
+            afterwards()
+            self?.news(trouble.map { .failed(what, to: login.name, why: $0) } ?? .sent(what, to: login.name))
+        }
+    }
+
+    /// Why these files can't be sent, if they can't.
+    private static func objection(to files: [URL]) -> String? {
+        guard files.count <= mostFiles else { return "\(mostFiles) files at a time is the most" }
+        var bytes = 0
+        for file in files {
+            let name = short(file.lastPathComponent)
+            guard let about = try? file.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]) else { return "\(name) isn't there any more" }
+            if about.isDirectory == true { return "\(name) is a folder" }
+            bytes += about.fileSize ?? 0
+            if bytes > most { return files.count == 1 ? "\(name) is over \(most / 1_000_000) MB" : "together they are over \(most / 1_000_000) MB" }
+        }
+        return nil
+    }
+
+    /// Can't be guessed.
+    private nonisolated static func mark() -> String { UUID().uuidString.prefix(8).lowercased() }
+
+    /// What a file is called on another machine. It ends in the file's own name, so that an agent can
+    /// tell what it is, but in letters that mean nothing to a shell.
+    nonisolated static func name(for file: String) -> String {
+        let latin = file.applyingTransform(StringTransform("Any-Latin; Latin-ASCII"), reverse: false) ?? file
+        let plain = latin.split { !($0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0))) }.joined(separator: "_")
+        let ending = (plain as NSString).pathExtension.prefix(12), stem = (plain as NSString).deletingPathExtension.prefix(60)
+        return prefix + mark() + "-" + (stem.isEmpty ? "file" : stem) + (ending.isEmpty ? "" : "." + ending)
+    }
+
+    /// A long name for a note on the screen.
+    nonisolated static func short(_ name: String) -> String { name.count > 40 ? name.prefix(24) + "…" + name.suffix(15) : name }
 
     /// The picture in a form that agents read: a copied TIFF becomes a PNG.
     private static func file(_ clip: Clip) -> (Data, String)? {
@@ -86,21 +154,23 @@ final class Pictures: ObservableObject {
         return true
     }
 
-    private func forget(_ file: URL, after wait: TimeInterval) {
-        DispatchQueue.global().asyncAfter(wallDeadline: .now() + wait) { try? FileManager.default.removeItem(at: file) }
+    func forget(_ file: URL, after wait: TimeInterval? = nil) {
+        DispatchQueue.global().asyncAfter(wallDeadline: .now() + (wait ?? kept)) { try? FileManager.default.removeItem(at: file) }
     }
 
     /// Takes away this app's own files from before, and no others: ones left when it was quit.
-    func tidy(now: Date = Date()) {
+    /// `forgetting`: the younger ones go too once their day is over, for quitting stopped their timers.
+    func tidy(now: Date = Date(), forgetting: Bool = false) {
         let files = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         for file in files where Self.isOurs(file.lastPathComponent) {
-            guard let made = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, now.timeIntervalSince(made) > Self.kept else { continue }
-            try? FileManager.default.removeItem(at: file)
+            guard let made = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { continue }
+            let left = kept - now.timeIntervalSince(made)
+            if left < 0 { try? FileManager.default.removeItem(at: file) } else if forgetting { forget(file, after: left) }
         }
     }
 
     nonisolated static func isOurs(_ name: String) -> Bool {
-        name.wholeMatch(of: #/keyboard-companion-[0-9a-f]{8}\.(png|jpg)/#) != nil
+        name.wholeMatch(of: #/keyboard-companion-[0-9a-f]{8}(\.(png|jpg)|-[A-Za-z0-9._-]+)/#) != nil
     }
 
     // MARK: The window in front
@@ -110,38 +180,54 @@ final class Pictures: ObservableObject {
         return app
     }
 
-    private static func frontPlace() -> Terminals.Place? { frontTerminal.flatMap { place(of: $0.processIdentifier) } }
+    static func frontPlace() -> Terminals.Place? { frontTerminal.flatMap { place(of: $0.processIdentifier) } }
 
-    /// The list of windows gives their sizes and order to any app; their titles and contents would
-    /// need a permission, and aren't asked for.
     static func place(of app: Int32) -> Terminals.Place? {
+        Terminals.place(app: app, front: windows(of: app, .optionOnScreenOnly).first, windows: windows(of: app, .optionAll))
+    }
+
+    /// An app's windows, those on screen from front to back. The list gives their sizes and order to any
+    /// app; their titles and contents would need a permission, and aren't asked for.
+    static func windows(of app: Int32, _ which: CGWindowListOption) -> [Terminals.Window] {
         let screens = NSScreen.screens.compactMap { screen in
             (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map { (CGDisplayBounds($0), screen.backingScaleFactor) }
         }
-        func windows(_ which: CGWindowListOption) -> [Terminals.Window] {
-            let all = CGWindowListCopyWindowInfo([which, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            return all.compactMap { window in
-                guard window[kCGWindowOwnerPID as String] as? Int32 == app, window[kCGWindowLayer as String] as? Int == 0,
-                      let number = window[kCGWindowNumber as String] as? Int,
-                      let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-                      bounds.width > 60, bounds.height > 60 else { return nil }
-                let screen = screens.first { $0.0.contains(CGPoint(x: bounds.midX, y: bounds.midY)) } ?? screens.first
-                return Terminals.Window(number: number, width: bounds.width, height: bounds.height, scale: screen.map { Double($0.1) } ?? 2)
-            }
+        let all = CGWindowListCopyWindowInfo([which, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.compactMap { window in
+            guard window[kCGWindowOwnerPID as String] as? Int32 == app, window[kCGWindowLayer as String] as? Int == 0,
+                  let number = window[kCGWindowNumber as String] as? Int,
+                  let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.width > 60, bounds.height > 60 else { return nil }
+            let screen = screens.first { $0.0.contains(CGPoint(x: bounds.midX, y: bounds.midY)) } ?? screens.first
+            return Terminals.Window(number: number, width: bounds.width, height: bounds.height, scale: screen.map { Double($0.1) } ?? 2)
         }
-        return Terminals.place(app: app, front: windows(.optionOnScreenOnly).first, windows: windows(.optionAll))
     }
 
     // MARK: To another machine
 
     /// ssh, as it is set up on this Mac, with the options the terminal's own connection was given. It
-    /// never stops to ask for a password. The file gets its name only once it is whole, and pictures
-    /// of the day before go.
-    nonisolated static func command(for path: String, at login: Terminals.Login) -> [String] {
-        let half = path + ".part"
-        let script = "umask 077; set -C; cat > \(half) && mv \(half) \(path) && find \(folder) -maxdepth 1 -type f -user \"$(id -un)\" -mmin +\(Int(kept / 60)) \\( -name \"\(prefix)????????.png\" -o -name \"\(prefix)????????.jpg\" \\) -delete 2>/dev/null; test -s \(path)"
-        return login.options + ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
-                                "-o", "ClearAllForwardings=yes", "-o", "RemoteCommand=none", "--", login.host, "exec sh -c '\(script)'"]
+    /// never stops to ask for a password. The file gets its name only once it is whole, `bytes` long,
+    /// and those of the day before go. The slash after the folder is for a Mac, where /tmp is a link.
+    nonisolated static func command(for path: String, bytes: Int, at login: Terminals.Login) -> [String] {
+        let half = path + ".part", folder = (path as NSString).deletingLastPathComponent
+        let names = [".png", ".jpg", ".png.part", ".jpg.part", "-*"].map { "-name \"\(prefix)\(String(repeating: "[0-9a-f]", count: 8))\($0)\"" }.joined(separator: " -o ")
+        let script = "umask 077; set -C; { cat > \(half) && test $(wc -c < \(half)) -eq \(bytes) && mv \(half) \(path); } || { rm -f \(half); exit 1; }; find \(folder)/ -maxdepth 1 -type f -user \"$(id -un)\" -mmin +\(Int(kept / 60)) \\( \(names) \\) -delete 2>/dev/null; test -f \(path)"
+        return quiet + ["-o", "ClearAllForwardings=yes"] + login.options + ["--", login.host, "exec sh -c '\(script)'"]
+    }
+
+    /// Of an option given twice ssh takes the first: "-o RemoteCommand=tmux" would leave no room for our command.
+    nonisolated static let quiet = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+                                    "-o", "RemoteCommand=none"]
+
+    nonisolated static func process(_ program: String, _ arguments: [String]) -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        // An app isn't given the shell's path; a ProxyCommand may need it.
+        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
+        process.environment = environment
+        return process
     }
 
     nonisolated static func overSSH(_ file: URL, to path: String, at login: Terminals.Login) async -> String? {
@@ -151,13 +237,7 @@ final class Pictures: ObservableObject {
     }
 
     private nonisolated static func run(_ file: URL, to path: String, at login: Terminals.Login) -> String? {
-        let ssh = Process()
-        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        ssh.arguments = command(for: path, at: login)
-        var environment = ProcessInfo.processInfo.environment
-        // An app isn't given the shell's path; a ProxyCommand may need it.
-        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
-        ssh.environment = environment
+        let ssh = process("/usr/bin/ssh", command(for: path, bytes: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0, at: login))
         let said = Pipe()
         do {
             ssh.standardInput = try FileHandle(forReadingFrom: file)
@@ -181,21 +261,74 @@ final class Pictures: ObservableObject {
     }
 }
 
+extension Pictures.News {
+    /// For the screen. It names the machine, in case that is not the one you meant.
+    var text: String {
+        switch self {
+        case let .sending(.picture, machine): "Sending the picture to \(machine)"
+        case let .sending(.file(name), machine): "Sending \(Pictures.short(name)) to \(machine)"
+        case let .sending(.files(count), machine): "Sending \(count) files to \(machine)"
+        case let .sent(.picture, machine): "The picture is on \(machine)"
+        case let .sent(.file(name), machine): "\(Pictures.short(name)) is on \(machine)"
+        case let .sent(.files(count), machine): "\(count) files are on \(machine)"
+        case let .failed(.picture, machine, why): "The picture didn't reach \(machine): \(why)"
+        case let .failed(.file(name), machine, why): "\(Pictures.short(name)) didn't reach \(machine): \(why)"
+        case let .failed(.files(count), machine, why): "The \(count) files didn't all reach \(machine): \(why)"
+        case let .refused(why): "Nothing was sent: \(why)"
+        case let .opening(name, machine): "Opening \(name) from \(machine)"
+        case let .opened(name, machine): "Opened \(name) from \(machine)"
+        case let .notOpened(name, machine?, why): "\(name) on \(machine) didn't open: \(why)"
+        case let .notOpened(name, nil, why): "\(name) didn't open: \(why)"
+        }
+    }
+}
+
 /// The switch for it, on the Clipboard page.
 struct PicturesCard: View {
     @ObservedObject var pictures: Pictures
     let hold: String
     /// It works from the clipboard history, so not without it.
     let isOn: Bool
+    @State private var showsLines = false
 
     var body: some View {
-        Card(title: "Pictures in a terminal") {
-            Toggle("Paste pictures into terminals", isOn: Binding(get: { pictures.isOn && isOn }, set: { pictures.setOn($0) }))
+        Card(title: "Pictures and files in a terminal") {
+            Toggle("Paste pictures and files into terminals", isOn: Binding(get: { pictures.isOn && isOn }, set: { pictures.setOn($0) }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(!isOn)
         } content: {
-            Text("A terminal only takes text, so there \(hold) pastes the path of a file with the picture. When the window is connected to another machine with ssh or mosh, the picture is sent there.\n\nThese files aren't encrypted, but only you can read them. They are deleted after a day, or on another machine the next time you paste a picture there.")
+            Text("A terminal only takes text, so there \(hold) pastes a path: of the file you copied, or of a new one with the picture. When the window is connected to another machine with ssh or mosh, the file is sent there.\n\nThese new files aren't encrypted, but only you can read them. They are deleted after a day, or on another machine the next time you send one there.\n\nThe other way round, Cmd + O in Alacritty opens a path or localhost address from the screen, whichever machine it is on. Alacritty needs a few lines for that.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Lines for Alacritty") { showsLines = true }
+                .controlSize(.small)
+                .popover(isPresented: $showsLines, arrowEdge: .leading) { AlacrittyLines() }
         }
+    }
+}
+
+/// What to add to Alacritty's settings; the app doesn't touch them itself.
+struct AlacrittyLines: View {
+    @State private var isCopied = false
+    private let lines = Alacritty.lines(program: Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.executablePath ?? "" : "/Applications/Keyboard Companion.app/Contents/MacOS/KeyboardCompanion")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add these to the end of ~/.config/alacritty/alacritty.toml. Then Cmd + O puts a letter on every path and address on the screen, and tapping the letter opens it here.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text(lines).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(lines, forType: .string)
+                isCopied = true
+            } label: {
+                // The longer of the two sets the width, so the button stays as it is.
+                ZStack {
+                    Text("Copied").opacity(isCopied ? 1 : 0)
+                    Text("Copy").opacity(isCopied ? 0 : 1)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 560)
     }
 }
 

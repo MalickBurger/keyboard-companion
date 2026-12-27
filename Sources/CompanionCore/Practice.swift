@@ -29,6 +29,8 @@ public final class PracticeSession {
     public private(set) var current: PracticeItem?
     public private(set) var typed = ""
     private var shownAt = Date()
+    /// In ms; after longer than this you were doing something else.
+    static let longest = 20_000
     private var missedThisOne = false
     private var random: () -> Double
 
@@ -61,6 +63,7 @@ public final class PracticeSession {
         self.items = items
         // A symbol that has moved starts over, which also brings it up more often.
         self.records = items.reduce(into: records) { kept, item in
+            kept[item.text]?.recentMs.removeAll { !(0...Self.longest).contains($0) }  // saved before there was a limit
             guard let record = kept[item.text], let layer = record.layer, let position = record.position else { return }
             if layer != item.layer || position != item.position { kept[item.text] = nil }
         }
@@ -103,7 +106,7 @@ public final class PracticeSession {
             record.position = current.position
             if missedThisOne { record.misses += 1 }
             let ms = Int(now.timeIntervalSince(shownAt) * 1000)
-            if !missedThisOne {
+            if !missedThisOne, (0...Self.longest).contains(ms) {
                 record.recentMs = Array((record.recentMs + [ms]).suffix(10))
             }
             records[current.text] = record

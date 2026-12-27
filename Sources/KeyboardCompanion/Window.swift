@@ -66,7 +66,7 @@ struct MainView: View {
         switch model.section {
         case .keymap: KeymapView()
         case .practice: PracticeView()
-        case .clipboard: ClipboardView(clipboard: model.clipboard)
+        case .clipboard: ClipboardView(clipboard: model.clipboard, downloads: model.clipboard.downloads)
         case .heatmap: HeatmapView(period: $period, source: $source, mode: mode, layer: layer)
         case .fingers: FingersView(period: $period, source: $source)
         case .timing: TimingView(period: $period, source: $source)
@@ -213,7 +213,7 @@ extension CompanionModel {
 /// The keyboard's state in words, for the sidebar and the menu.
 extension CompanionModel {
     var statusColor: Color {
-        switch status {
+        switch statusInUse {
         case .ready: Theme.good
         case .waiting, .outdated: Theme.warning
         case .searching: .secondary
@@ -221,7 +221,7 @@ extension CompanionModel {
     }
 
     var statusTitle: String {
-        switch status {
+        switch statusInUse {
         case let .ready(name): name
         case let .waiting(name): "Found \(name)"
         case .searching: "No keyboard found"
@@ -230,11 +230,11 @@ extension CompanionModel {
     }
 
     var statusLine: String {
-        switch status {
+        switch statusInUse {
         case .ready:
             (["\(Keycodes.layerName(topLayer)) layer"] + (capsWord ? ["Caps Word"] : []) + (recording ? ["Recording"] : [])).joined(separator: " · ")
-        case .waiting: "Waiting for it to answer. If this stays, update its firmware."
-        case .searching: "Plug in the Piantor Pro."
+        case .waiting: isToucanInUse ? "It answers once you type on this Mac with it." : "Waiting for it to answer. If this stays, update its firmware."
+        case .searching: "Plug in the Piantor, or connect the Toucan2."
         case .outdated: "Typing works. The popup and totals wait for the update."
         }
     }

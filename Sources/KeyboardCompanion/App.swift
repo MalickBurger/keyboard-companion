@@ -98,6 +98,13 @@ struct KeyboardCompanionApp: App {
 
     init() {
         let arguments = CommandLine.arguments
+        // From Alacritty, with what was picked on its screen: the app that is running does the rest.
+        if arguments.count == 3, arguments[1] == "--open" {
+            if Doorbell.ring(arguments[2], folder: FileManager.default.currentDirectoryPath) { exit(0) }
+            NSSound.beep()
+            Thread.sleep(forTimeInterval: 0.3)
+            exit(1)
+        }
         if let flag = arguments.firstIndex(of: "--render"), flag + 1 < arguments.count {
             Previews.render(to: URL(fileURLWithPath: arguments[flag + 1]), only: flag + 2 < arguments.count ? arguments[flag + 2] : nil)
             exit(0)
@@ -138,7 +145,7 @@ struct KeyboardCompanionApp: App {
         MenuBarExtra {
             MenuView().environmentObject(model)
         } label: {
-            MenuLabel(model: model)
+            MenuLabel(model: model, waiting: model.waiting)
         }
         .menuBarExtraStyle(.window)
 
@@ -195,6 +202,8 @@ enum Previews {
         floating(LayerOverlay(layer: 5, model: model), "overlay-fun")
         floating(LayerOverlay(layer: 4, model: model), "overlay-sym")
         floating(LayerOverlay(layer: 2, model: model), "overlay-nav")
+        window(AlacrittyLines(), "alacritty-lines")
+        window(HStack(spacing: 12) { ForEach([0, 1, 4, 12], id: \.self) { Image(nsImage: MenuIcon.image(isReady: $0 != 1, waiting: $0)).border(Color.gray.opacity(0.3)) } }.padding(12), "menu-icon")
         func picker(_ state: ClipboardModel.Picker, _ name: String) {
             floating(PickerOverlay(picker: state, base: model.shownKeymap[0], cols: model.shownCols, canSearch: true), name)
         }
@@ -344,6 +353,17 @@ enum OverlayTest {
         check("talk", minWidth: 500)
         overlay.hide()
         spin(0.4)
+        UserDefaults.standard.register(defaults: ["showLayouts": false, "showBadge": false, "breakReminders": true])
+        let quiet = CompanionModel(demo: true), start = Date()
+        quiet.pretendLayer(1)
+        spin(4.5)
+        let silent = quiet.stickyLayer == 1 && !quiet.hasShownPopup
+        quiet.pretendLayer(0)
+        for minute in 0...quiet.breakAfterMinutes { quiet.trackTyping(presses: 1000, now: start.addingTimeInterval(Double(minute) * 60)) }
+        spin(0.4)
+        let reminded = quiet.note != nil && quiet.hasShownPopup
+        print("\(silent && reminded ? "ok  " : "FAIL") with the badge switched off a reminder still shows")
+        if !silent || !reminded { failed = true }
         if failed { exit(1) }
         print("overlay test: survived")
     }

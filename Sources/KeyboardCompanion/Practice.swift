@@ -30,6 +30,7 @@ final class PracticeModel: ObservableObject {
 
     private var session: PracticeSession?
     private var keymap: [[UInt16]] = []
+    /// Brings the hint or, after a right answer, the next symbol.
     private var hintTask: Task<Void, Never>?
     private let url: URL?
 
@@ -71,6 +72,7 @@ final class PracticeModel: ObservableObject {
 
     func type(_ characters: String) {
         guard let session, current != nil, !characters.isEmpty else { return }
+        if case .correct = feedback { return }  // this one is done, and the next isn't there yet
         switch session.type(characters) {
         case .partial:
             typed = session.typed
@@ -81,8 +83,9 @@ final class PracticeModel: ObservableObject {
             if !showHint { streak += 1 }
             save()
             hintTask?.cancel()
-            Task { @MainActor [weak self] in
+            hintTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
                 self?.advance()
             }
         case let .wrong(text):
