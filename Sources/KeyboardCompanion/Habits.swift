@@ -32,6 +32,7 @@ struct HabitsView: View {
             }
             .frame(height: 278)
             list(all, plan: plan)
+            found(model.bothTotals.foundRuns())
         }
     }
 
@@ -116,7 +117,10 @@ struct HabitsView: View {
     private func note(_ habit: Habit?) -> String {
         switch habit {
         case .words: "One or two arrow presses are often right, so they never go away altogether."
+        case .lines: "Three words are sometimes just what you want, so they never go away altogether."
         case .deleting: "The first Backspace after a slip is left out: that one is right."
+        case .deletingLines: "It counts words deleted one after the other, and lines selected to delete them."
+        case .selecting: "It counts the presses of Shift with an arrow, three or more in a row, and words selected from one end to the other."
         case .numbers: "The quick way is every number that ended without the key."
         case nil: ""
         }
@@ -125,7 +129,7 @@ struct HabitsView: View {
     // MARK: All of them
 
     private func list(_ all: [Found], plan: HabitPlan) -> some View {
-        Card(title: "All of them", info: "What each would save on a usual day. Of the arrows and Backspaces only half are counted, as the rest were the right key.") {
+        Card(title: "All of them", info: "What each would save on a usual day, going by how many presses you make in a row. On days without that count, half of the arrows and Backspaces are taken to have been the right key.") {
             VStack(spacing: 0) {
                 ForEach(all, id: \.habit) { found in
                     HStack(spacing: 12) {
@@ -147,6 +151,43 @@ struct HabitsView: View {
     private func worth(_ found: Found) -> String {
         guard found.progress.days.count >= HabitProgress.daysToPick else { return "Not enough typing yet to tell" }
         return found.progress.worth < HabitPlan.worthwhile ? "You hardly ever go the long way" : "Saves about \(found.progress.worth.formatted()) presses a day"
+    }
+
+    // MARK: What nobody thought of
+
+    private func found(_ runs: [FoundRun]) -> some View {
+        Card(title: "Found in your typing", info: "Keys you press one after the other time and again, that no habit above covers, in the last 7 days. Only keys that type nothing are looked at, such as arrows and shortcuts: what you type is never part of it. A run can get a key of its own in the keymap; ask Claude for it.") {
+            ZStack(alignment: .topLeading) {
+                Text(!model.bothTotals.hasRuns ? "The keyboards count this from the new firmware on. You can update them on the Firmware page."
+                    : model.bothTotals.runs(.week).days < HabitProgress.daysToPick ? "After \(HabitProgress.daysToPick) days of typing, what you do most shows up here."
+                    : "Nothing stands out. No run costs you \(HabitPlan.worthwhile) presses a day.")
+                    .font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+                    .opacity(runs.isEmpty ? 1 : 0)
+                    .accessibilityHidden(!runs.isEmpty)
+                VStack(spacing: 0) {
+                    ForEach(runs) { run in
+                        HStack(spacing: 12) {
+                            HStack(spacing: 5) {
+                                ForEach(Array(run.pattern.steps.enumerated()), id: \.offset) { _, step in
+                                    LayerCap(legend: Legend(Keycodes.label(step.key)), size: 14).frame(width: 46, height: 36)
+                                }
+                                if run.quicker == .hold { Text("\(run.length) in a row").foregroundStyle(.secondary).padding(.leading, 4) }
+                            }
+                            .frame(width: 220, alignment: .leading)
+                            Text(times(run.times) + " a day").frame(width: 130, alignment: .leading)
+                            Text(run.quicker == .hold ? "Hold it down and it repeats: saves about \(run.saves.formatted()) presses" : "One key for all of it would save about \(run.saves.formatted()) presses")
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.callout)
+                        .lineLimit(1)
+                        .frame(height: 48)
+                        if run.id != runs.last?.id { Divider() }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
     }
 
     @ViewBuilder private func state(_ found: Found, plan: HabitPlan) -> some View {

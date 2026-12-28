@@ -58,7 +58,7 @@ struct SettingsView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     Card(title: "Your totals", info: "The keyboard carries the last two months of each Mac's totals. A Mac adds its own every ten minutes while you type, and picks up the others' when you plug the keyboard in.") {
-                        Text("How often each key was pressed, by day, never what you typed or in what order. Kept on your Macs and on the keyboard, which carries them between the Macs.")
+                        Text("How often each key was pressed, by day, and which keys that type nothing follow each other, such as copy and paste. Never what you typed. Kept on your Macs and on the keyboard, which carries them between the Macs.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Text("Name of this Mac")

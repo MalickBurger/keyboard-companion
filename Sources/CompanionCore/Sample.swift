@@ -173,6 +173,12 @@ public enum Sample {
                 if back < 5, [0x0450, 0x044F].contains(code) { c.presses[2][at] = UInt16(9 - back) }
                 if back > 6, code == 0x2C { c.presses[0][at] = 9000 }
             }
+            c.countsRuns = true
+            c.runs = [
+                KeyRun([.init(0x50, times: 7)], count: arrows / 9), KeyRun([.init(0x4F, times: 5)], count: arrows / 12), KeyRun([.init(0x002A, times: 8)], count: 11),
+                KeyRun([.init(0x0806), .init(0x7E49), .init(0x0819)], count: 22 + back % 3), KeyRun([.init(0x51, times: 9)], count: 14 + back % 4),
+                KeyRun([.init(0x0450, times: 5)], count: 9), KeyRun([.init(0x0250, times: 6), .init(0x2A)], count: 7), KeyRun([.init(0x0850), .init(0x0A4F), .init(0x0806)], count: 8),
+            ]
             store.add(c, on: day(back))
         }
         var plan = HabitPlan()

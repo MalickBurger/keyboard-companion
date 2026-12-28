@@ -239,7 +239,7 @@ struct HeatmapView: View {
 
     private var about: String {
         switch mode {
-        case .presses: "Every press of each key on the chosen layer. The keyboard counts them and hands the totals over once a minute. Only totals per key are kept, never what you typed or in what order."
+        case .presses: "Every press of each key on the chosen layer. The keyboard counts them and hands the totals over once a minute. Only totals per key are kept, never what you typed."
         case .holds: "How often a home-row or thumb key was held to act as a modifier or to open a layer, rather than tapped."
         case .mistakes: "A press counts as a mistake when Backspace comes straight after something you typed, within a second and a half. It is counted against that key, which is usually but not always the wrong one. A key shows a share after \(Self.enoughPresses) presses."
         }

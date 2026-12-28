@@ -22,6 +22,9 @@ public struct CollectedTotals: Equatable, Sendable {
     public var routesInAll: Int?
     /// Same-finger presses in a row, finger * 3 + jump; empty if the keyboard doesn't count them.
     public var sameFinger: [UInt16] = []
+    /// Runs of keys that type nothing, and whether the keyboard counts them.
+    public var runs: [KeyRun] = []
+    public var countsRuns = false
 
     public init(layers: Int, positions: Int) {
         let empty = Array(repeating: Array(repeating: UInt16(0), count: positions), count: layers)
@@ -79,6 +82,7 @@ public final class KeyboardSession {
     public private(set) var notebookPages = 256
     var perFill: Int { Wire.perFill(numbered: number != 0) }
     private var countsAtOnce = false
+    private var countsRuns = false
     /// Counts the connections, so that a keyboard that was plugged into another Mac meanwhile, or used on it over
     /// Bluetooth, isn't taken to be as it was before.
     public private(set) var connection = 0
@@ -146,7 +150,7 @@ public final class KeyboardSession {
     }
     var awayChunks: Int { positions == 0 ? 0 : (positions + Wire.awayPerChunk - 1) / Wire.awayPerChunk }
     /// Requests that are part of a collection: each must be answered, or given up on, before it is done.
-    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger, .collect].map(\.rawValue))
+    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger, .run, .collect].map(\.rawValue))
     private static let extras = Set([Wire.Command.routes, .sameFinger].map(\.rawValue))
     /// Requests that change nothing on the keyboard if repeated, so a lost one is sent again.
     private static let retried = Set([Wire.Command.keymap, .awaySummary, .awayCounts, .awayClear,
@@ -154,6 +158,7 @@ public final class KeyboardSession {
     /// How many bytes after the command a reply repeats from its request, to tell which it answers.
     private static let echoed: [UInt8: Int] = [Wire.Command.keymap.rawValue: 2, Wire.Command.counts.rawValue: 3, Wire.Command.awayCounts.rawValue: 3,
                                                Wire.Command.timing.rawValue: 1, Wire.Command.routes.rawValue: 1, Wire.Command.sameFinger.rawValue: 1,
+                                               Wire.Command.run.rawValue: 1,
                                                Wire.Command.notebookList.rawValue: 2, Wire.Command.notebookRead.rawValue: 3, Wire.Command.notebookFill.rawValue: 2,
                                                Wire.Command.notebookSave.rawValue: 1, Wire.Command.notebookForget.rawValue: 1]
 
@@ -196,6 +201,7 @@ public final class KeyboardSession {
         hasNotebook = false
         hasPictures = false
         countsAtOnce = false
+        countsRuns = false
         collection = CollectedTotals(layers: 0, positions: 0)
         keymapWanted = []
         awayWanted = []
@@ -253,6 +259,7 @@ public final class KeyboardSession {
             requests.append(Wire.routes(chunk: 0))
             requests += (0..<Wire.fingerChunks).map { Wire.sameFinger(chunk: $0) }
         }
+        if countsRuns { requests.append(Wire.run(index: 0)) }  // as with routes
         countRepliesLeft = requests.count
         for request in requests { enqueue(request) }
         checkAway()
@@ -390,6 +397,7 @@ public final class KeyboardSession {
             notebookPages = said.pages
             hasPictures = said.pictures
             countsAtOnce = said.countsAtOnce
+            countsRuns = said.runs
             if said.number != number {
                 // It only listens to reports with its number on, so say hello again with this one.
                 number = said.number
@@ -438,6 +446,8 @@ public final class KeyboardSession {
         case let .sameFinger(chunk, counts) where countsAtOnce:
             if collection.sameFinger.isEmpty { collection.sameFinger = Array(repeating: 0, count: Wire.fingerCounts) }
             Self.add(counts, at: chunk * Wire.perChunk, to: &collection.sameFinger)
+        case let .run(_, _, run) where countsAtOnce:
+            if let run { collection.runs.append(run) }
         case .collected:
             countsMistakes = true
             countsRoutes = true
@@ -515,6 +525,14 @@ public final class KeyboardSession {
                 collection.sameFinger[chunk * Wire.perChunk + i] = count
             }
             if answered != nil { countReplied() }
+        case let .run(index, left, run):
+            guard answered != nil else { break }
+            if let run { collection.runs.append(run) }
+            if left > 0, index < Int(UInt8.max), isCollecting {
+                countRepliesLeft += 1
+                queue.append(Wire.run(index: index + 1))
+            }
+            countReplied()
         case .notebookList, .notebookRead, .notebookFilled, .notebookSave, .notebookForgotten:
             if answered != nil { notebookAnswered(message) }
         case .unknown:
@@ -540,6 +558,7 @@ public final class KeyboardSession {
         countRepliesLeft -= 1
         guard countRepliesLeft == 0 else { return }
         var all = collection
+        all.countsRuns = countsRuns
         if countsAtOnce {
             all.countsMistakes = countsMistakes == true
             collection = CollectedTotals(layers: layerCount, positions: positions)

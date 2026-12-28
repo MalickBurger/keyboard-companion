@@ -29,7 +29,7 @@ To update, quit the app, run `git pull` and do the same again. To remove it, qui
 ## What it does on your Mac
 
 - It talks to the Piantor over USB, to the Toucan2 over USB or Bluetooth, and sends nothing over the internet, except a picture or file you paste into a terminal that is connected to another machine by ssh or mosh: that goes to that machine over ssh. A switch on the Clipboard page turns this off. Updating the Toucan2 fetches its firmware from GitHub. For dictation, macOS may download Apple's speech files for your language.
-- It counts how often each key is pressed, never what was typed or in what order. The keyboard carries these totals to your other Macs that have the app. They aren't encrypted on the keyboard.
+- It counts how often each key is pressed, never what was typed. The only order it keeps is that of keys that type nothing, such as arrows, copy and paste. The keyboard carries these totals to your other Macs that have the app. They aren't encrypted on the keyboard.
 - With a few lines in Alacritty's settings, which the Clipboard page shows, Cmd + O opens a file or a localhost page from the machine you are connected to. That also goes over ssh, and only when you pick one.
 - Enter with G tapped twice puts a picture of the window in front on the clipboard. macOS asks to allow Screen Recording the first time you do that; without it the rest works as before.
 - Pictures pasted into a terminal, and files opened from another machine, become files in `/tmp` that only you can read. They aren't encrypted, and are deleted after a day.

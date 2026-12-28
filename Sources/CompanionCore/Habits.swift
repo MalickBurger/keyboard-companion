@@ -3,14 +3,17 @@ import Foundation
 /// A quicker way to do something you often do the long way. The totals say how often each is used, so the app can
 /// pick the detour that costs you most, show the quicker key, and see whether it sticks.
 public enum Habit: String, CaseIterable, Codable, Identifiable, Sendable {
-    case words, deleting, numbers
+    case words, lines, deleting, deletingLines, selecting, numbers
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .words: "Jump over words"
+        case .lines: "Jump to the end of a line"
         case .deleting: "Delete whole words"
+        case .deletingLines: "Delete the line so far"
+        case .selecting: "Select a word with one key"
         case .numbers: "Let numbers end themselves"
         }
     }
@@ -19,14 +22,41 @@ public enum Habit: String, CaseIterable, Codable, Identifiable, Sendable {
     public var detour: String {
         switch self {
         case .words: "Left and right arrow presses"
+        case .lines: "Word jumps, three or more in a row"
         case .deleting: "Backspaces after the first"
+        case .deletingLines: "Words deleted, three or more in a row"
+        case .selecting: "Presses to select a few letters"
         case .numbers: "Numbers switched off by hand"
         }
     }
 
-    /// How many presses each detour would have saved. Of the arrows and Backspaces only about half are part of a
-    /// longer run; the rest were the right key.
-    var saves: Double { self == .numbers ? 1 : 0.5 }
+    /// How many presses each detour would have saved, where the runs don't say. Of the arrows and Backspaces only
+    /// about half are part of a longer run; the rest were the right key.
+    private var guess: Double { self == .numbers ? 1 : 0.5 }
+
+    /// How many presses the quick way would have saved on a day.
+    func saved(on day: HabitDay) -> Int { day.saves ?? Int((guess * Double(day.detours)).rounded()) }
+
+    /// What a run costs over the quick way: a part of its presses, less what the quick way takes each time.
+    struct Detour {
+        var part: Double, quick: Double
+        func saves(_ total: RunTotal) -> Double { max(0, part * Double(total.presses) - quick * Double(total.times)) }
+    }
+
+    /// The runs this habit makes shorter, by RunPattern.id. A word is some six letters, and a jump doesn't always end
+    /// where you want to be. Of three words in a row, every second time that was just the right place.
+    var detours: [String: Detour] { Self.detours[self] ?? [:] }
+    private static let detours: [Habit: [String: Detour]] = {
+        let letters = Detour(part: 5 / 6, quick: 1.5), words = Detour(part: 0.5, quick: 1), one = Detour(part: 1, quick: 1)
+        return [
+            .words: ["0050+": letters, "004F+": letters],
+            .lines: ["0450+": words, "044F+": words],
+            // Backspaces, or a few letters or a word selected and then deleted.
+            .deleting: ["002A+": Detour(part: 5 / 6, quick: 1), "0250 002A": one, "0250+ 002A": letters, "024F 002A": one, "024F+ 002A": letters, "0650 002A": one, "064F 002A": one],
+            .deletingLines: ["042A+": words, "0A50 002A": one],
+            .selecting: ["0250+": letters, "024F+": letters, "0450 064F": one, "044F 0650": one],
+        ]
+    }()
 
     /// Where a keymap has the quick way and the long one.
     public struct Keys: Equatable, Sendable {
@@ -44,7 +74,8 @@ public enum Habit: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     /// Nil when the keymap has no such thing.
-    public func keys(keymap: [[UInt16]], cols: Int, routes: [RouteUse]) -> Keys? {
+    /// `runs`: whether the keyboard counts them. Some habits only show in those.
+    public func keys(keymap: [[UInt16]], cols: Int, routes: [RouteUse], runs: Bool = false) -> Keys? {
         guard let base = keymap.first else { return nil }
         let board = Layout.keys(for: keymap, cols: cols)
         func at(_ key: PhysicalKey) -> Int { Layout.position(key, cols: cols) }
@@ -52,13 +83,32 @@ public enum Habit: String, CaseIterable, Codable, Identifiable, Sendable {
             layer < keymap.count ? board.map(at).filter { $0 < keymap[layer].count && keymap[layer][$0] == code } : []
         }
         func name(_ at: Int) -> String { at < base.count ? Keycodes.label(base[at]).main : "" }
+        func hold(_ layer: Int) -> String {
+            KeymapGuide.holdPositions(for: layer, base: base).sorted().first.map { "Hold \(name($0)) for \(Keycodes.layerName(layer))" } ?? "On \(Keycodes.layerName(layer))"
+        }
+        /// The first layer that has all of these keys.
+        func together(_ codes: [UInt16]) -> (layer: Int, at: [Int])? {
+            for layer in keymap.indices.dropFirst() {
+                let found = codes.compactMap { places($0, on: layer).first }
+                if found.count == codes.count { return (layer, found) }
+            }
+            return nil
+        }
+        func found(_ quick: (layer: Int, at: [Int]), _ steps: String) -> Keys {
+            Keys(layer: quick.layer, quick: Set(quick.at), steps: "\(hold(quick.layer)): \(steps)", isOffered: runs, slow: [], used: Set(quick.at.map { .init(layer: quick.layer, at: $0) }))
+        }
         switch self {
+        case .lines:
+            return together([0x0850, 0x084F]).map { found($0, "\(name($0.at[0])) goes to the start of the line and \(name($0.at[1])) to its end.") }
+        case .deletingLines:
+            return together([0x7E47]).map { found($0, "\(name($0.at[0])) deletes everything back to the start of the line.") }
+        case .selecting:
+            return together([0x7E48]).map { found($0, "\(name($0.at[0])) selects the word you are in. Repeat then takes one more.") }
         case .words:
             for layer in keymap.indices.dropFirst() {
                 guard let left = places(0x50, on: layer).first, let right = places(0x4F, on: layer).first,
                       let back = places(0x0450, on: layer).first, let on = places(0x044F, on: layer).first else { continue }
-                let hold = KeymapGuide.holdPositions(for: layer, base: base).sorted().first.map { "Hold \(name($0)) for \(Keycodes.layerName(layer))" } ?? "On \(Keycodes.layerName(layer))"
-                return Keys(layer: layer, quick: [back, on], steps: "\(hold): \(name(back)) goes back a word and \(name(on)) goes on one. The arrows take a letter at a time.",
+                return Keys(layer: layer, quick: [back, on], steps: "\(hold(layer)): \(name(back)) goes back a word and \(name(on)) goes on one. The arrows take a letter at a time.",
                             isOffered: true, slow: [.init(layer: layer, at: left), .init(layer: layer, at: right)], used: [.init(layer: layer, at: back), .init(layer: layer, at: on)])
             }
             return nil
@@ -90,12 +140,15 @@ public struct HabitDay: Equatable, Sendable {
     public var presses: Int
     public var detours: Int
     public var quick: Int
+    /// Presses the quick way would have saved, as far as the runs of that day tell.
+    public var saves: Int?
 
-    public init(day: String, presses: Int, detours: Int, quick: Int) {
+    public init(day: String, presses: Int, detours: Int, quick: Int, saves: Int? = nil) {
         self.day = day
         self.presses = presses
         self.detours = detours
         self.quick = quick
+        self.saves = saves
     }
 
     /// With fewer presses a day says nothing about a habit.
@@ -142,7 +195,7 @@ public struct HabitProgress: Equatable, Sendable {
         quick = all.filter { $0.day >= since ?? "9" }.reduce(0) { $0 + $1.quick }
         state = last.count < Self.daysToTell ? .early(days: last.count) : HabitDay.rate(last) <= before / 2 ? .stuck : .notYet
         let recent = days.suffix(Self.daysBefore)
-        worth = recent.isEmpty ? 0 : Int((habit.saves * Double(recent.reduce(0) { $0 + $1.detours }) / Double(recent.count)).rounded())
+        worth = recent.isEmpty ? 0 : Int((Double(recent.reduce(0) { $0 + habit.saved(on: $1) }) / Double(recent.count)).rounded())
     }
 }
 

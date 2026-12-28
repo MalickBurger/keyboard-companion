@@ -289,6 +289,7 @@ enum Previews {
         main(.rhythm, "rhythm")
         main(.practice, "practice")
         main(.habits, "habits")
+        window(HabitsView().frame(width: 1067, height: 1240), "habits-whole")
         main(.settings, "settings")
         model.dictation.pretend(.idle, readiness: .microphoneDenied)
         main(.settings, "settings-no-microphone")

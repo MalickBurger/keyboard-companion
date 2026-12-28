@@ -21,7 +21,7 @@ public enum Wire {
     public enum Command: UInt8 {
         case hello = 0x01, keymap = 0x02, counts = 0x03, setLayer = 0x04
         case awaySummary = 0x05, awayCounts = 0x06, awayClear = 0x07, boot = 0x08, timing = 0x09
-        case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C, collect = 0x0D
+        case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C, collect = 0x0D, run = 0x0E
         case layersEvent = 0x10, capsEvent = 0x11, recordingEvent = 0x12, pickerEvent = 0x13, pickerKeyEvent = 0x14, searchEvent = 0x15, talkEvent = 0x16
         case notebookList = 0x20, notebookRead = 0x21, notebookFill = 0x22, notebookSave = 0x23, notebookForget = 0x24, unknown = 0xFF
     }
@@ -36,6 +36,8 @@ public enum Wire {
         public var picker = false, search = false, talk = false, notebook = false, pictures = false
         /// It hands over everything it counted in answer to one request.
         public var countsAtOnce = false
+        /// It counts runs of keys that type nothing.
+        public var runs = false
         public var number: UInt8 = 0
         /// How many pages its notebook has.
         public var pages = 256
@@ -63,6 +65,8 @@ public enum Wire {
         case routes(chunk: Int, total: Int, entries: [RouteUse])
         /// Same-finger presses in a row since last asked, finger * 3 + jump.
         case sameFinger(chunk: Int, counts: [UInt16])
+        /// One of the runs since last asked, nil when there is none, and how many there are after it.
+        case run(index: Int, left: Int, KeyRun?)
         /// V is being held for the clipboard picker, or no longer. `plain`: let go after Space, so
         /// the newest copy is to be pasted as plain text. `yours`: let go, and the paste is this app's.
         case picker(open: Bool, plain: Bool, yours: Bool = false)
@@ -132,6 +136,8 @@ public enum Wire {
     public static func timing(position: Int) -> [UInt8] { report([Command.timing.rawValue, UInt8(position)]) }
     public static func routes(chunk: Int) -> [UInt8] { report([Command.routes.rawValue, UInt8(chunk)]) }
     public static func sameFinger(chunk: Int) -> [UInt8] { report([Command.sameFinger.rawValue, UInt8(chunk)]) }
+    public static func run(index: Int) -> [UInt8] { report([Command.run.rawValue, UInt8(index)]) }
+    static let runSteps = 8
 
     public static let pageSize = 4096
     static let perRead = 27
@@ -163,6 +169,7 @@ public enum Wire {
             hello.build = u32(r, 13)
             let has = { (bit: Int) in r[17] & (1 << bit) != 0 }
             (hello.picker, hello.search, hello.talk, hello.notebook, hello.pictures, hello.countsAtOnce) = (has(0), has(1), has(2), has(3), has(4), has(5))
+            hello.runs = has(6)
             hello.number = r[18]
             hello.pages = r[19] == 0 ? 256 : Int(r[19])
             return .hello(hello)
@@ -195,6 +202,9 @@ public enum Wire {
         case .sameFinger:
             let n = min(Int(r[3]), perChunk)
             return .sameFinger(chunk: Int(r[2]), counts: (0..<n).map { u16(r, 4 + 2 * $0) })
+        case .run:
+            let steps = (0..<min(Int(r[4]), runSteps)).map { KeyRun.Step(u16(r, 7 + 3 * $0), times: Int(r[9 + 3 * $0])) }
+            return .run(index: Int(r[2]), left: Int(r[3]), steps.isEmpty ? nil : KeyRun(steps, count: Int(u16(r, 5))))
         case .layersEvent:
             return .layers(topLayer: Int(r[2]), state: u32(r, 3))
         case .capsEvent:

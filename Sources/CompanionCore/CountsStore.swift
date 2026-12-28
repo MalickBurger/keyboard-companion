@@ -1,7 +1,7 @@
 import Foundation
 
 /// Per-day press totals for each key position and layer, of one keyboard or of both together. Only totals are
-/// kept: no order, no times, so nothing typed can be read back from them.
+/// kept: no times, and no order but that of keys that type nothing, so nothing typed can be read back from them.
 public final class CountsStore {
     public enum Period: String, CaseIterable, Identifiable, Sendable {
         case today = "Today", week = "Last 7 days", all = "All time"
@@ -28,6 +28,15 @@ public final class CountsStore {
         var activeMinutes: [Int]?  // minutes of steady typing in each hour
         var routes: [String: Int]?  // uses of each modifier shortcut and combo, by RouteUse.id
         var sameFinger: [Int]?  // same-finger presses in a row, finger * 3 + jump
+        var runs: [String: [Int]]?  // keys that type nothing, one after the other: times and presses, by RunPattern.id
+
+        /// Of a day that is over, and of what goes to the other Macs: only the runs that were made more than twice, and
+        /// of those the ones that took most presses.
+        mutating func forgetRareRuns() {
+            guard let all = runs else { return }
+            let often = all.filter { $0.value.first ?? 0 > 2 }.sorted { ($1.value.last ?? 0, $0.key) < ($0.value.last ?? 0, $1.key) }.prefix(40)
+            runs = often.isEmpty ? nil : Dictionary(uniqueKeysWithValues: often.map { ($0.key, $0.value) })
+        }
     }
 
     /// One day's typing for the rhythm view.
@@ -58,6 +67,8 @@ public final class CountsStore {
         var countedSince: String?
         /// The first day presses followed by Backspace were collected.
         var mistakesSince: String?
+        /// The first day runs were collected.
+        var runsSince: String?
         /// The keymap the keyboard last reported, and its matrix columns.
         var keymap: [[UInt16]]?
         var keymapCols: Int?
@@ -84,6 +95,7 @@ public final class CountsStore {
         var termsFrom: [String: Restart]?
         var countedSince: String?
         var mistakesSince: String?
+        var runsSince: String?
     }
 
     /// A day as it goes to the other Macs.
@@ -258,6 +270,7 @@ public final class CountsStore {
     /// Adds one collection (about a minute of typing) to its day.
     public func add(_ c: CollectedTotals, on date: Date = Date(), calendar: Calendar = .current) {
         let key = Self.dayKey(date, calendar: calendar)
+        if file.days[key] == nil { for day in file.days.keys { file.days[day]?.forgetRareRuns() } }
         for (at, ms) in c.terms {
             if let old = file.terms?[String(at)], old != ms { restartTiming(at, to: ms, of: file.keymap, on: key) }
         }
@@ -308,6 +321,14 @@ public final class CountsStore {
             if total.count < c.sameFinger.count { total += Array(repeating: 0, count: c.sameFinger.count - total.count) }
             for (i, n) in c.sameFinger.enumerated() { total[i] += Int(n) }
             day.sameFinger = total
+        }
+        if file.runsSince == nil, c.countsRuns { file.runsSince = key }
+        if !c.runs.isEmpty {
+            var runs = day.runs ?? [:]
+            for run in c.runs {
+                for (pattern, total) in run.patterns { Self.add(total.saved, to: &runs[pattern.id, default: []]) }
+            }
+            day.runs = runs
         }
         file.days[key] = day
         if !c.terms.isEmpty {
@@ -411,7 +432,7 @@ public final class CountsStore {
     }
 
     /// Everything counted on a day added up. It only ever grows, so it also tells which of two
-    /// versions of a day is the newer one.
+    /// versions of a day is the newer one. Runs are left out, as the rare ones are forgotten.
     private static func version(_ days: Day?...) -> UInt32 {
         UInt32(clamping: days.compactMap { $0 }.reduce(0) { sum, day in
             let layers = [day.presses, day.holds, day.heldThenBackspace, day.heldAlone, day.mistakes, day.taps].compactMap { $0 }
@@ -461,7 +482,7 @@ public final class CountsStore {
     /// of the title page on the keyboard, which a new one has to go beyond.
     func pages(last days: Int, titled: UInt32, now: Date) -> [PageName] {
         guard let mac else { return [] }
-        let title = Title(name: name, keysFrom: file.keysFrom, termsFrom: file.termsFrom, countedSince: file.countedSince, mistakesSince: file.mistakesSince)
+        let title = Title(name: name, keysFrom: file.keysFrom, termsFrom: file.termsFrom, countedSince: file.countedSince, mistakesSince: file.mistakesSince, runsSince: file.runsSince)
         if title != file.title || titled > file.titleVersion ?? 0 {
             file.title = title
             file.titleVersion = max(titled, file.titleVersion ?? 0) + 1
@@ -480,7 +501,10 @@ public final class CountsStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let day = PageName.key(page.day)
-        return page.day == 0 ? try? encoder.encode(file.title) : try? encoder.encode(SharedDay(here: file.days[day], away: file.away?[day]))
+        if page.day == 0 { return try? encoder.encode(file.title) }
+        var shared = SharedDay(here: file.days[day], away: file.away?[day])
+        shared.here?.forgetRareRuns()
+        return try? encoder.encode(shared)
     }
 
     var erasePages: Bool { file.erasePages == true }
@@ -524,6 +548,7 @@ public final class CountsStore {
         var termsFrom: [String: Restart] = [:]
         var countedSince: String?
         var mistakesSince: String?
+        var runsSince: String?
 
         func since(_ extra: Extra?) -> String {
             switch extra {
@@ -536,12 +561,12 @@ public final class CountsStore {
 
     private func parts(_ source: Source) -> [Part] {
         var result = both.flatMap { $0.parts(source) }
-        func part(_ days: [String: Day], away: [String: Day], keysFrom: [String: Restart]?, termsFrom: [String: Restart]?, countedSince: String?, mistakesSince: String?, picked: Bool) {
+        func part(_ days: [String: Day], away: [String: Day], keysFrom: [String: Restart]?, termsFrom: [String: Restart]?, countedSince: String?, mistakesSince: String?, runsSince: String?, picked: Bool) {
             let keys = keysFrom ?? [:], terms = termsFrom ?? [:]
-            if source == .all || picked { result.append(Part(days: days, keysFrom: keys, termsFrom: terms, countedSince: countedSince, mistakesSince: mistakesSince)) }
+            if source == .all || picked { result.append(Part(days: days, keysFrom: keys, termsFrom: terms, countedSince: countedSince, mistakesSince: mistakesSince, runsSince: runsSince)) }
             if source == .all || source == .away { result.append(Part(days: away, away: true, keysFrom: keys, termsFrom: terms)) }
         }
-        part(file.days, away: file.away ?? [:], keysFrom: file.keysFrom, termsFrom: file.termsFrom, countedSince: file.countedSince, mistakesSince: file.mistakesSince, picked: source == .here)
+        part(file.days, away: file.away ?? [:], keysFrom: file.keysFrom, termsFrom: file.termsFrom, countedSince: file.countedSince, mistakesSince: file.mistakesSince, runsSince: file.runsSince, picked: source == .here)
         for (key, other) in others {
             // A change this Mac noticed first: whatever the other one had counted by then is from before it.
             // What the other one says comes first, unless that is about an earlier change of the same key.
@@ -551,7 +576,7 @@ public final class CountsStore {
                 }
             }
             part(other.days, away: other.away, keysFrom: known(other.title?.keysFrom, file.keysFrom), termsFrom: known(other.title?.termsFrom, file.termsFrom),
-                 countedSince: other.title?.countedSince, mistakesSince: other.title?.mistakesSince, picked: UInt32(key).map { source == .mac($0) } ?? false)
+                 countedSince: other.title?.countedSince, mistakesSince: other.title?.mistakesSince, runsSince: other.title?.runsSince, picked: UInt32(key).map { source == .mac($0) } ?? false)
         }
         return result
     }
@@ -611,6 +636,31 @@ public final class CountsStore {
         watched(period, source, now: now).reduce(into: Array(repeating: 0, count: Wire.fingerCounts)) { total, entry in
             for (i, n) in (entry.counts.sameFinger ?? []).enumerated() where i < total.count { total[i] += n }
         }
+    }
+
+    /// Whether any keyboard has counted runs yet, for any of your Macs.
+    public var hasRuns: Bool { parts(.all).contains { $0.runsSince != nil } }
+
+    /// The runs of a period, and on how many days of typing they were counted.
+    public func runs(_ period: Period, source: Source = .all, now: Date = Date()) -> (totals: [RunPattern: RunTotal], days: Int) {
+        let wanted = dayKeys(period, now: now)
+        var totals: [RunPattern: RunTotal] = [:], presses: [String: Int] = [:]
+        for part in parts(source) where !part.away {
+            for (day, counts) in part.days where (wanted?.contains(day) ?? true) && day >= part.runsSince ?? "9" {
+                presses[day, default: 0] += counts.presses.values.joined().reduce(0, +)
+                for (id, saved) in counts.runs ?? [:] {
+                    guard let pattern = RunPattern(id: id), let total = RunTotal(saved) else { continue }
+                    totals[pattern, default: RunTotal()].add(times: total.times, presses: total.presses)
+                }
+            }
+        }
+        return (totals, presses.values.filter { $0 >= HabitDay.enough }.count)
+    }
+
+    /// The runs that cost you most this week and that no habit covers.
+    public func foundRuns(now: Date = Date()) -> [FoundRun] {
+        let (totals, days) = runs(.week, now: now)
+        return FoundRun.pick(from: totals, days: days, known: Set(Habit.allCases.filter { keys(of: $0) != nil }.flatMap(\.detours.keys)))
     }
 
     /// Presses followed straight away by Backspace in a period: layer -> position -> count. As in
@@ -688,7 +738,7 @@ public final class CountsStore {
 
     /// Where the keyboard this is about has a habit's keys; of both, the one whose firmware offers it.
     public func keys(of habit: Habit) -> Habit.Keys? {
-        if both.isEmpty { return keymap.flatMap { habit.keys(keymap: $0.layers, cols: $0.cols, routes: routeList) } }
+        if both.isEmpty { return keymap.flatMap { habit.keys(keymap: $0.layers, cols: $0.cols, routes: routeList, runs: hasRuns) } }
         let found = both.compactMap { $0.keys(of: habit) }
         return found.first(where: \.isOffered) ?? found.first
     }
@@ -698,7 +748,7 @@ public final class CountsStore {
     public func days(of habit: Habit) -> [HabitDay] {
         if !both.isEmpty {
             let offered = both.filter { $0.keys(of: habit)?.isOffered == true }
-            return Self.together((offered.isEmpty ? both : offered).flatMap { $0.days(of: habit) })
+            return Self.together((offered.isEmpty ? both : offered).flatMap { $0.days(of: habit) }, of: habit)
         }
         guard let keys = keys(of: habit) else { return [] }
         return Self.together(parts(.all).filter { !$0.away }.flatMap { part in
@@ -717,21 +767,33 @@ public final class CountsStore {
                         return total + max(0, count(counts.presses, "presses") - count(counts.holds, "holds"))
                     }
                 }
-                let slow = taps(keys.slow)
+                // What the runs say, on whole days that have them.
+                var runs: (presses: Int, saves: Double)?
+                if day > part.runsSince ?? "9" {
+                    runs = (counts.runs ?? [:]).reduce((0, 0)) { sum, run in
+                        guard let detour = habit.detours[run.key], let total = RunTotal(run.value) else { return sum }
+                        return (sum.0 + total.presses, sum.1 + detour.saves(total))
+                    }
+                }
+                let slow = taps(keys.slow), saves = runs.map { Int($0.saves.rounded()) }
                 switch habit {
-                case .words: return HabitDay(day: day, presses: sum(counts.presses), detours: slow, quick: taps(keys.used))
+                case .words: return HabitDay(day: day, presses: sum(counts.presses), detours: slow, quick: taps(keys.used), saves: saves)
+                case .lines, .selecting, .deletingLines:
+                    guard let runs else { return nil }
+                    return HabitDay(day: day, presses: sum(counts.presses), detours: runs.presses, quick: taps(keys.used), saves: saves)
                 case .deleting:
                     let quick = keys.shortcut.flatMap { counts.routes?[$0] } ?? 0
-                    return HabitDay(day: day, presses: sum(counts.presses), detours: max(0, slow - quick - sum(counts.mistakes)), quick: quick)
+                    return HabitDay(day: day, presses: sum(counts.presses), detours: max(0, slow - quick - sum(counts.mistakes)), quick: quick, saves: saves)
                 case .numbers: return HabitDay(day: day, presses: sum(counts.presses), detours: slow, quick: max(0, taps(keys.used) - slow))
                 }
             }
-        })
+        }, of: habit)
     }
 
-    private static func together(_ days: [HabitDay]) -> [HabitDay] {
+    private static func together(_ days: [HabitDay], of habit: Habit) -> [HabitDay] {
         Dictionary(grouping: days, by: \.day).map { day, all in
-            HabitDay(day: day, presses: all.reduce(0) { $0 + $1.presses }, detours: all.reduce(0) { $0 + $1.detours }, quick: all.reduce(0) { $0 + $1.quick })
+            HabitDay(day: day, presses: all.reduce(0) { $0 + $1.presses }, detours: all.reduce(0) { $0 + $1.detours }, quick: all.reduce(0) { $0 + $1.quick },
+                     saves: all.allSatisfy { $0.saves == nil } ? nil : all.reduce(0) { $0 + habit.saved(on: $1) })
         }.sorted { $0.day < $1.day }
     }
 

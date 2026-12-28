@@ -46,7 +46,7 @@ struct FingersView: View {
             HStack(alignment: .top, spacing: Theme.gap) {
                 Card(title: measure == .presses ? "Share of presses" : "Travel in metres",
                      info: measure == .presses ? "Which finger presses a key follows the columns: the index fingers also take the inner column."
-                        : "An estimate from the keyboard's real switch positions (beekeeb's published Piantor board, which stands in for the Toucan2 as well). The order of presses isn't kept, so each one counts as a trip from the finger's resting key and back. Rolls along a row make the real distance shorter.") {
+                        : "An estimate from the keyboard's real switch positions (beekeeb's published Piantor board, which stands in for the Toucan2 as well). The order of what you type isn't kept, so each press counts as a trip from the finger's resting key and back. Rolls along a row make the real distance shorter.") {
                     Segmented(selection: $measure).frame(width: 170)
                 } content: {
                     chart(value: { measure == .presses ? 100 * load.share($0) : load.travel[$0, default: 0] / 1000 },
