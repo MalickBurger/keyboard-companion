@@ -216,11 +216,12 @@ struct PracticeView: View {
 
     /// The slowest symbols, slowest first; a fixed card, so nothing moves as scores come in.
     private var scores: some View {
-        let shown = practice.items
-            .compactMap { item in practice.records[item.text].map { (text: item.text, record: $0) } }
-            .filter { $0.record.averageMs != nil }
-            .sorted { ($0.record.averageMs ?? 0) > ($1.record.averageMs ?? 0) }
-        let slowest = Double(shown.first?.record.averageMs ?? 1)
+        let timed: [(text: String, record: PracticeRecord, ms: Int)] = practice.items.compactMap { item in
+            guard let record = practice.records[item.text], let ms = record.averageMs else { return nil }
+            return (text: item.text, record: record, ms: ms)
+        }
+        let shown = timed.sorted { $0.ms > $1.ms }
+        let slowest = Double(shown.first?.ms ?? 1)
         return Card(title: "Slowest") {
             Button("Reset…") { confirmReset = true }
                 .controlSize(.small)
@@ -231,7 +232,7 @@ struct PracticeView: View {
             } else {
                 VStack(spacing: 9) {
                     ForEach(shown.prefix(16), id: \.text) { item in
-                        let ms = Double(item.record.averageMs ?? 0)
+                        let ms = Double(item.ms)
                         let missed = item.record.misses
                         HStack(spacing: 10) {
                             Text(item.text).font(.system(size: 15, weight: .semibold, design: .monospaced)).frame(width: 30)

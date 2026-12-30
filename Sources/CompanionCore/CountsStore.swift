@@ -791,10 +791,21 @@ public final class CountsStore {
     }
 
     private static func together(_ days: [HabitDay], of habit: Habit) -> [HabitDay] {
-        Dictionary(grouping: days, by: \.day).map { day, all in
-            HabitDay(day: day, presses: all.reduce(0) { $0 + $1.presses }, detours: all.reduce(0) { $0 + $1.detours }, quick: all.reduce(0) { $0 + $1.quick },
-                     saves: all.allSatisfy { $0.saves == nil } ? nil : all.reduce(0) { $0 + habit.saved(on: $1) })
-        }.sorted { $0.day < $1.day }
+        // In small steps with their types: Swift 6.2 gives up on it as one expression.
+        let byDay: [String: [HabitDay]] = Dictionary(grouping: days, by: \.day)
+        let sums: [HabitDay] = byDay.map { day, all -> HabitDay in
+            var sum = HabitDay(day: day, presses: 0, detours: 0, quick: 0)
+            var saves = 0
+            for one in all {
+                sum.presses += one.presses
+                sum.detours += one.detours
+                sum.quick += one.quick
+                saves += habit.saved(on: one)
+            }
+            if all.contains(where: { $0.saves != nil }) { sum.saves = saves }
+            return sum
+        }
+        return sums.sorted { $0.day < $1.day }
     }
 
     /// Totals for a period: layer -> position -> count. `byLabel` is for views that show the

@@ -17,7 +17,10 @@ struct FingersView: View {
     private typealias Finger = FingerLoad.Finger
 
     /// The bars' order: left pinky to left thumb, a gap between the hands, right thumb to pinky.
-    private static let order = Finger.allCases.prefix(5).map(id) + ["gap"] + Finger.allCases.suffix(5).map(id)
+    private static let order: [String] = {
+        let left: [String] = Finger.allCases.prefix(5).map(id), right: [String] = Finger.allCases.suffix(5).map(id)
+        return left + ["gap"] + right
+    }()
     private static func id(_ finger: Finger) -> String { "f\(finger.rawValue)" }
     private static func finger(_ id: String?) -> Finger? { Finger.allCases.first { Self.id($0) == id } }
 

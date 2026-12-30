@@ -257,6 +257,7 @@ struct Segmented<Value: Hashable>: View {
             ForEach(options.indices, id: \.self) { index in
                 let option = options[index]
                 let chosen = option.value == selection
+                let raised: Color = scheme == .dark ? .white.opacity(0.2) : .white
                 Button { selection = option.value } label: {
                     Text(option.title)
                         .font(.system(size: 12.5))
@@ -266,7 +267,7 @@ struct Segmented<Value: Hashable>: View {
                         .frame(height: 24)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(chosen ? (scheme == .dark ? Color.white.opacity(0.2) : Color.white) : Color.clear)
+                                .fill(chosen ? raised : Color.clear)
                                 .shadow(color: .black.opacity(chosen && scheme != .dark ? 0.15 : 0), radius: 1, y: 0.5)
                         )
                         .contentShape(Rectangle())

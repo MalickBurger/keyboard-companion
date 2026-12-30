@@ -103,7 +103,12 @@ public enum Terminals {
         /// The text fills its window but for a title bar, a row of tabs and part of a line.
         func fits(_ window: Window) -> Bool {
             guard let width, let height else { return true }
-            return [window.scale, 1].contains { (-2...40).contains(window.width - width / $0) && (-2...90).contains(window.height - height / $0) }
+            let beside: ClosedRange<Double> = -2...40, above: ClosedRange<Double> = -2...90
+            return [window.scale, 1].contains { (scale: Double) -> Bool in
+                let across: Double = window.width - width / scale
+                let down: Double = window.height - height / scale
+                return beside.contains(across) && above.contains(down)
+            }
         }
     }
 
