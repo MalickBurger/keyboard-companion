@@ -41,6 +41,8 @@ final class DictationModel: ObservableObject {
     private let makeSource: () -> SoundSource
     /// The dictation the key is held for, and the ones whose words are still being worked out.
     private var current: AnyObject?
+    /// The key is held, but all it did was show what is in the way.
+    private var turnedAway = false
     private var finishing: Task<Void, Never>?
     private var ending: Task<Void, Never>?
     private var messageTask: Task<Void, Never>?
@@ -68,11 +70,26 @@ final class DictationModel: ObservableObject {
         }
     }
 
-    /// Whether the keyboard should leave the listening to this app.
-    var isWorking: Bool { isOn && readiness == .ready }
+    private var isWorking: Bool { isOn && readiness == .ready }
+    /// Whether the keyboard should leave the talk key to this app. Also when something you can put
+    /// right is still in the way: the popup then says what, where the Mac's own dictation would start
+    /// and, in Alacritty, lose every word.
+    var takesKey: Bool { isWorking || obstacle != nil }
     var isVisible: Bool { phase != .idle }
 
     // MARK: Getting ready
+
+    /// What you can put right before this works, for the popup.
+    private var obstacle: String? {
+        guard isOn else { return nil }
+        return switch readiness {
+        case .needsDownload: "macOS doesn't have this language yet. Open Keyboard Companion's Settings to download it."
+        case .downloading: "macOS is still downloading the language."
+        case .microphoneNotAsked: "macOS has to allow the microphone. Open Keyboard Companion's Settings to allow it."
+        case .microphoneDenied: "The microphone is off for this app. Open Keyboard Companion's Settings to switch it on."
+        case .checking, .ready, .macTooOld, .unavailable: nil
+        }
+    }
 
     func setOn(_ on: Bool) {
         isOn = on
@@ -173,7 +190,13 @@ final class DictationModel: ObservableObject {
 
     @available(macOS 26, *)
     private func begin() {
-        guard isWorking, current == nil else { return }
+        guard current == nil else { return }
+        if let obstacle {
+            turnedAway = true
+            show(obstacle, for: 5)
+            return check()  // it may have been put right since
+        }
+        guard isWorking else { return }
         messageTask?.cancel()
         heard = ""
         level = 0
@@ -217,6 +240,10 @@ final class DictationModel: ObservableObject {
 
     @available(macOS 26, *)
     private func end() {
+        if turnedAway {
+            turnedAway = false
+            return forgetPaste()
+        }
         guard let run = current as? Run else { return }
         ending?.cancel()
         current = nil

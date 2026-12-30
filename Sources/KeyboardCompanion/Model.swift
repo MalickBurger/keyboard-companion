@@ -310,7 +310,7 @@ final class CompanionModel: ObservableObject {
             guard clipboard.downloads.isOn else { return showNote("The newest download is off: the Clipboard page has the switch", for: 4) }
             clipboard.pasteNewestDownload { [weak self] in self?.showNote("There is no download to paste", for: 4) }
         case .talk:
-            guard dictation.isWorking else { return showNote("Dictation is off or not ready: see Settings", for: 4) }
+            guard dictation.takesKey else { return showNote("Dictation is off or not ready: see Settings", for: 4) }
             fromMac = true
             dictation.talk(true)
         }
@@ -323,7 +323,7 @@ final class CompanionModel: ObservableObject {
 
     /// What this app does for the keyboards, told to them with every hello.
     private func offer() {
-        keyboards.offer(picker: clipboard.isWorking, talk: dictation.isWorking, pastes: clipboard.takesPaste)
+        keyboards.offer(picker: clipboard.isWorking, talk: dictation.takesKey, pastes: clipboard.takesPaste)
     }
 
     private static func status(of keyboard: KeyboardSession, on link: HIDLink) -> Status {

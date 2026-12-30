@@ -226,6 +226,33 @@ enum DictationTest {
         copy("copied meanwhile")
         spin(0.9)
         check(board.string(forType: .string) == "copied meanwhile", "something you copy meanwhile isn't overwritten")
+
+        // On, but something is still in the way: the key must not start the Mac's own dictation without a word.
+        for (readiness, word) in [(DictationModel.Readiness.microphoneDenied, "microphone"), (.microphoneNotAsked, "microphone"), (.needsDownload, "language"), (.downloading, "language")] {
+            dictation.pretend(.idle, readiness: readiness)
+            pasted = []
+            let forgottenBefore = forgotten, shownBefore = shown
+            let taken = dictation.takesKey
+            dictation.talk(true)
+            var text = ""
+            if case let .message(said) = dictation.phase { text = said }
+            check(taken && text.contains(word) && shown > shownBefore, "\(readiness): the app takes the key and says what is in the way", taken ? "\(dictation.phase)" : "not taken")
+            check(forgotten == forgottenBefore, "\(readiness): the keyboard isn't told before the key comes up")
+            dictation.talk(false)
+            check(forgotten == forgottenBefore + 1 && pasted.isEmpty, "\(readiness): then it is, once, that no paste will come", "\(forgotten - forgottenBefore) times")
+        }
+        wait(6) { dictation.phase == .idle }
+        check(dictation.phase == .idle, "and that goes by itself")
+        for readiness in [DictationModel.Readiness.checking, .macTooOld, .unavailable] {
+            dictation.pretend(.idle, readiness: readiness)
+            check(!dictation.takesKey, "\(readiness): the key stays with the Mac's own dictation")
+        }
+        dictation.pretend(.idle, readiness: .microphoneDenied, on: false)
+        check(!dictation.takesKey, "switched off: so it does then")
+        dictation.pretend(.idle)
+        pasted = []
+        say(two)
+        check(pasted.first?.contains("garden") == true, "once it is ready, what you say is pasted again", "\(pasted)")
         print(failed == 0 ? "dictation test: all passed" : "dictation test: \(failed) failed")
         if failed > 0 { exit(1) }
     }
