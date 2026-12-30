@@ -128,7 +128,8 @@ final class Pictures: ObservableObject {
         let latin = file.applyingTransform(StringTransform("Any-Latin; Latin-ASCII"), reverse: false) ?? file
         let plain = latin.split { !($0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0))) }.joined(separator: "_")
         let ending = (plain as NSString).pathExtension.prefix(12), stem = (plain as NSString).deletingPathExtension.prefix(60)
-        return prefix + mark() + "-" + (stem.isEmpty ? "file" : stem) + (ending.isEmpty ? "" : "." + ending)
+        let name = "\(prefix)\(mark())-\(stem.isEmpty ? "file" : stem)"
+        return ending.isEmpty ? name : "\(name).\(ending)"
     }
 
     /// A long name for a note on the screen.

@@ -434,11 +434,18 @@ public final class CountsStore {
     /// Everything counted on a day added up. It only ever grows, so it also tells which of two
     /// versions of a day is the newer one. Runs are left out, as the rare ones are forgotten.
     private static func version(_ days: Day?...) -> UInt32 {
-        UInt32(clamping: days.compactMap { $0 }.reduce(0) { sum, day in
-            let layers = [day.presses, day.holds, day.heldThenBackspace, day.heldAlone, day.mistakes, day.taps].compactMap { $0 }
-            let lists = [day.hours, day.activeMinutes, day.sameFinger].compactMap { $0 }
-            return sum + (layers.flatMap(\.values) + lists).reduce(0) { $0 + $1.reduce(0, +) } + (day.routes?.values.reduce(0, +) ?? 0)
-        })
+        // Loops, not one long sum: Swift 6.2 gives up on that.
+        var sum = 0
+        for case let day? in days {
+            let layers: [[String: [Int]]?] = [day.presses, day.holds, day.heldThenBackspace, day.heldAlone, day.mistakes, day.taps]
+            for case let layer? in layers {
+                for counts in layer.values { sum += counts.reduce(0, +) }
+            }
+            let lists: [[Int]?] = [day.hours, day.activeMinutes, day.sameFinger]
+            for case let counts? in lists { sum += counts.reduce(0, +) }
+            if let routes = day.routes { sum += routes.values.reduce(0, +) }
+        }
+        return UInt32(clamping: sum)
     }
 
     /// That number, as far as there is one yet.

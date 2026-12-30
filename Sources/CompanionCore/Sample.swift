@@ -22,12 +22,18 @@ public enum Sample {
 
     /// Layers in QMK's LAYOUT order (the order of Layout.keys).
     static var layoutOrder: [Int: [UInt16]] {
-        let q = "QWERT".map(letter), y = "YUIOP".map(letter), z = "ZXCVB".map(letter), n = "NM".map(letter)
-        let base: [UInt16] = [no] + q + y + [no]
-            + [no, mt(gui, letter("A")), mt(alt, letter("S")), mt(sft, letter("D")), mt(ctl, letter("F")), letter("G"),
-               letter("H"), mt(right | ctl, letter("J")), mt(right | sft, letter("K")), mt(right | alt, letter("L")), 0x34, no]
-            + [no] + z + n + [0x36, 0x37, 0x38, no]
-            + [0x27, lt(2, 0x2A), 0x2C, mt(gui, 0x28), lt(4, 0x72), 0x7C79]
+        // Row by row: Swift 6.2 gives up on it as one sum.
+        let top: [UInt16] = "QWERTYUIOP".map(letter), bottom: [UInt16] = "ZXCVBNM".map(letter)
+        let rightCtl: UInt16 = right | ctl, rightSft: UInt16 = right | sft, rightAlt: UInt16 = right | alt
+        var base: [UInt16] = [no]
+        base += top
+        base += [no]
+        base += [no, mt(gui, letter("A")), mt(alt, letter("S")), mt(sft, letter("D")), mt(ctl, letter("F")), letter("G")]
+        base += [letter("H"), mt(rightCtl, letter("J")), mt(rightSft, letter("K")), mt(rightAlt, letter("L")), 0x34, no]
+        base += [no]
+        base += bottom
+        base += [0x36, 0x37, 0x38, no]
+        base += [0x27, lt(2, 0x2A), 0x2C, mt(gui, 0x28), lt(4, 0x72), 0x7C79]
         let nav: [UInt16] = [no, 0xA8, no, 0x7E40, 0x7E41, no, 0x7C7B, lgui(0x4F), lgui(0x50), no, no, no]
             + [no, osm(gui), osm(alt), osm(sft), osm(ctl), no, 0x50, 0x51, 0x52, 0x4F, 0x33, no]
             + [no, 0xAC, 0xAE, 0xAB, 0xAA, 0xA9, lalt(0x50), 0x4E, 0x2B, 0x4B, lalt(0x4F), no]

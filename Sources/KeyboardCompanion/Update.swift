@@ -195,9 +195,11 @@ struct UpdateView: View {
     // MARK: Steps
 
     private var steps: [(title: String, detail: String)] {
-        let common = [("Restart", "The keyboard opens for flashing"), ("Copy", "The new firmware goes on"), ("Reconnect", "The keyboard comes back")]
-        return board == .piantor ? [("Build", "Turns your keymap into firmware")] + common
-            : [("Fetch", "GitHub built it from your keymap")] + common + [("Right half", "Only when it needs it")]
+        let piantor = board == .piantor
+        var steps: [(title: String, detail: String)] = [piantor ? ("Build", "Turns your keymap into firmware") : ("Fetch", "GitHub built it from your keymap")]
+        steps += [("Restart", "The keyboard opens for flashing"), ("Copy", "The new firmware goes on"), ("Reconnect", "The keyboard comes back")]
+        if !piantor { steps.append(("Right half", "Only when it needs it")) }
+        return steps
     }
 
     private var current: Int? {

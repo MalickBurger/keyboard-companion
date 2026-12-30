@@ -15,12 +15,14 @@ enum Heat {
         let low = dark ? (74.0, 55.0, 42.0) : (253.0, 232.0, 213.0)
         let high = dark ? (240.0, 138.0, 44.0) : (217.0, 102.0, 10.0)
         let t = min(max(share, 0), 1)
-        let c = (low.0 + (high.0 - low.0) * t, low.1 + (high.1 - low.1) * t, low.2 + (high.2 - low.2) * t)
+        func between(_ from: Double, _ to: Double) -> Double { from + (to - from) * t }
+        let c: (Double, Double, Double) = (between(low.0, high.0), between(low.1, high.1), between(low.2, high.2))
         func linear(_ v: Double) -> Double {
             let s = v / 255
             return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
         }
-        let luminance = 0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2)
+        let red: Double = 0.2126 * linear(c.0), green: Double = 0.7152 * linear(c.1), blue: Double = 0.0722 * linear(c.2)
+        let luminance: Double = red + green + blue
         // Black text reads better than white from this brightness up.
         return (Color(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255), luminance > 0.2 ? Color.black : .white)
     }

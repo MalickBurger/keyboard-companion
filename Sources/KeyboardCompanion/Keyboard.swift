@@ -124,13 +124,19 @@ struct LegendMark: View {
     let size: CGFloat
     var weight = Font.Weight.semibold
 
+    /// Long texts one step smaller, so they fit without squeezing.
+    private var textSize: CGFloat {
+        let letters = legend.text.count
+        if letters > 3 { return size * 0.62 }
+        return letters > 1 ? size * 0.82 : size
+    }
+
     var body: some View {
         if let icon = legend.icon {
             Image(systemName: icon).font(.system(size: size * 0.86, weight: weight)).frame(height: size * 1.2)
         } else {
-            // Long texts one step smaller, so they fit without squeezing.
             Text(legend.text)
-                .font(.system(size: legend.text.count > 3 ? size * 0.62 : legend.text.count > 1 ? size * 0.82 : size, weight: weight, design: .rounded))
+                .font(.system(size: textSize, weight: weight, design: .rounded))
                 .frame(height: size * 1.2)
         }
     }

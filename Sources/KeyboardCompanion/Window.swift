@@ -210,8 +210,10 @@ struct SourcePicker: View {
 extension CompanionModel {
     /// Everything together, this Mac, the others by name, and what the keyboard counted by itself.
     func sources(of board: Keyboard?, watched: Bool) -> [(source: CountsStore.Source, title: String)] {
-        [(.all, "All Macs"), (.here, "This Mac")] + totals(board).macs.map { (.mac($0.id), $0.name) }
-            + (!watched && totals(board).hasAway ? [(.away, "Without the app")] : [])
+        var sources: [(source: CountsStore.Source, title: String)] = [(.all, "All Macs"), (.here, "This Mac")]
+        for mac in totals(board).macs { sources.append((.mac(mac.id), mac.name)) }
+        if !watched && totals(board).hasAway { sources.append((.away, "Without the app")) }
+        return sources
     }
 
     /// The chosen source where the page has it, else everything.
