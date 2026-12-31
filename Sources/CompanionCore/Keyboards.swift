@@ -46,7 +46,8 @@ public final class Keyboards {
     public func collectCounts() { all.forEach { $0.collectCounts() } }
 
     /// What the app does for them, told with the next hello.
-    public func offer(picker: Bool, talk: Bool, pastes: Bool) {
+    public func offer(picker: Bool, talk: Bool, pastes: Bool, swipes: [UInt8]? = nil) {
+        toucan.swipes = swipes
         for keyboard in all {
             keyboard.offersPicker = picker
             keyboard.takesTalk = talk

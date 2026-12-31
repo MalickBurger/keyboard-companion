@@ -46,9 +46,14 @@ final class CompanionModel: ObservableObject {
         var cols = Sample.cols
         /// Which version of its keymap folder the firmware was built from; 0 if it doesn't say.
         var build: UInt32 = 0
+        /// The same for the Toucan2's right half, and whether that is another than goes with the left one's.
+        var rightBuild: UInt32 = 0, otherRightHalf = false
         /// What its firmware has: the clipboard picker and the search in it, the talk key, Enter + G and leaving a
         /// picture's paste in a terminal to this app, and carrying totals between Macs.
         var hasPicker = false, hasSearch = false, hasTalk = false, hasPictures = false, sharesTotals = false
+        var batteries: Batteries?
+        /// Whether its trackpad can be set from here.
+        var takesTrackpadSettings = false
         /// Whether it counts shortcut uses, and presses followed by Backspace; false for older firmware.
         var countsRoutes: Bool?, countsMistakes: Bool?
 
@@ -78,6 +83,23 @@ final class CompanionModel: ObservableObject {
     @Published var showLayouts: Bool { didSet { defaults.set(showLayouts, forKey: "showLayouts"); refreshOverlay() } }
     @Published var showBadge: Bool { didSet { defaults.set(showBadge, forKey: "showBadge"); refreshOverlay() } }
     @Published private(set) var numberApps: [AppRef] { didSet { saveNumberApps() } }
+    @Published var trackpadLikeMac: Bool {
+        didSet {
+            defaults.set(trackpadLikeMac, forKey: "trackpadLikeMac")
+            if !trackpadLikeMac { tellTrackpad(fine: false) }  // first, or the pointer would race for a moment
+            trackpad?.isOn = trackpadLikeMac
+            matchTrackpad()
+        }
+    }
+    @Published var trackpadDials: TrackpadDials {
+        didSet {
+            guard trackpadDials != oldValue else { return }
+            defaults.set(trackpadDials.kept, forKey: "trackpadDials")
+            trackpad?.scrollSpeed = trackpadDials[.scrolling]
+            matchTrackpad()
+            setTrackpad(again: false)
+        }
+    }
     @Published var breakReminders: Bool { didSet { defaults.set(breakReminders, forKey: "breakReminders") } }
     @Published var breakAfterMinutes: Int { didSet { defaults.set(breakAfterMinutes, forKey: "breakAfterMinutes") } }
     /// The QMK userspace folder the firmware is built from.
@@ -107,6 +129,11 @@ final class CompanionModel: ObservableObject {
     private let links: [Keyboard: HIDLink] = [.piantor: HIDLink(), .toucan: HIDLink.toucan()]
     private var keyboards: Keyboards!
     private var notebooks: [Notebook] = []
+    /// How the Toucan2's trackpad feels; none with sample data.
+    private var trackpad: TrackpadFeel?
+    private var toldTrackpad: TrackpadDials?
+    private var triedTrackpad = ""
+    var trackpadIsPossible: Bool { trackpad?.isPossible ?? demo }
     private let overlay = OverlayController()
     private var timers: [Timer] = []
     private var peekTask: Task<Void, Never>?
@@ -115,6 +142,11 @@ final class CompanionModel: ObservableObject {
     private var lastTyping: Date?
     private var remindedThisStretch = false
     private var noteTask: Task<Void, Never>?
+    /// Kept, so that it isn't said again each time the app starts.
+    private var knownHistory: (version: Int, history: BatteryHistory)?
+    private var batteryWarning = BatteryWarning() {
+        didSet { if batteryWarning != oldValue, let data = try? JSONEncoder().encode(batteryWarning) { defaults.set(data, forKey: "batteryWarning") } }
+    }
     private var noteColor = Theme.warning
     /// How long a layer must be held before its layout appears, so quick chords don't flash it.
     let peekDelay = 0.6
@@ -123,6 +155,8 @@ final class CompanionModel: ObservableObject {
         self.demo = demo
         showLayouts = defaults.object(forKey: "showLayouts") as? Bool ?? true
         showBadge = defaults.object(forKey: "showBadge") as? Bool ?? true
+        trackpadLikeMac = defaults.object(forKey: "trackpadLikeMac") as? Bool ?? true
+        trackpadDials = TrackpadDials(kept: demo ? nil : defaults.dictionary(forKey: "trackpadDials"))
         breakReminders = defaults.object(forKey: "breakReminders") as? Bool ?? false
         breakAfterMinutes = defaults.object(forKey: "breakAfterMinutes") as? Int ?? 50
         // Until another is chosen: the repository this app was built in (four folders up from this file).
@@ -134,6 +168,7 @@ final class CompanionModel: ObservableObject {
             numberApps = []
         }
         if !demo, let data = defaults.data(forKey: "habits"), let plan = try? JSONDecoder().decode(HabitPlan.self, from: data) { habits = plan }
+        if !demo, let data = defaults.data(forKey: "batteryWarning"), let kept = try? JSONDecoder().decode(BatteryWarning.self, from: data) { batteryWarning = kept }
         questions = ClaudeQuestions(demo: demo)
         macKeys = MacKeys(on: demo ? true : nil)
         if demo {
@@ -143,8 +178,8 @@ final class CompanionModel: ObservableObject {
             clipboard = ClipboardModel.sample()
             dictation = DictationModel(on: true, fixes: [WordFix(heard: "get push", write: "git push"), WordFix(heard: "key map", write: "keymap")].compactMap { $0 }, demo: true)
             for (board, name) in [(Keyboard.piantor, "Piantor Pro (sample)"), (.toucan, "Toucan (sample)")] {
-                states[board] = KeyboardState(status: .ready(name), keymap: Sample.fullKeymap, hasPicker: true, hasSearch: true, hasTalk: true, hasPictures: true,
-                                              sharesTotals: true, countsRoutes: true, countsMistakes: true)
+                states[board] = KeyboardState(status: .ready(name), keymap: board == .toucan ? Sample.toucanKeymap : Sample.fullKeymap, hasPicker: true, hasSearch: true, hasTalk: true, hasPictures: true,
+                                              sharesTotals: true, batteries: board == .toucan ? Batteries(left: 82, right: 94) : nil, takesTrackpadSettings: board == .toucan, countsRoutes: true, countsMistakes: true)
             }
             return
         }
@@ -225,6 +260,8 @@ final class CompanionModel: ObservableObject {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 opener.closeTunnels()
+                self?.keyboards.toucan.leaveTrackpad()
+                self?.trackpad?.giveBack()
                 self?.questions.stop()
             }
         }
@@ -233,6 +270,8 @@ final class CompanionModel: ObservableObject {
         dictation.forgetPaste = { [weak self] in self?.forgetPaste(.talk) }
         dictation.redrawn = { [weak self] in self?.refreshOverlay() }
         clipboard.pickerRedrawn = { [weak self] in self?.refreshOverlay() }
+        trackpad = TrackpadFeel(isOn: trackpadLikeMac)
+        trackpad?.scrollSpeed = trackpadDials[.scrolling]
         for board in Keyboard.allCases {
             let keyboard = keyboards[board]
             guard let link = links[board] else { continue }
@@ -240,9 +279,14 @@ final class CompanionModel: ObservableObject {
             link.connected = { [weak self, unowned keyboard] _ in
                 self?.offer()
                 keyboard.connected()
+                if board == .toucan { self?.trackpad?.connected() }
             }
             link.disconnected = { [weak self, unowned keyboard] in
                 keyboard.disconnected()
+                if board == .toucan {
+                    self?.trackpad?.disconnected()
+                    self?.toldTrackpad = nil
+                }
                 guard let self, keyboards.asker === keyboard, !fromMac else { return }
                 clipboard.pickerChanged(open: false, plain: false)  // V can't be let go of any more
                 dictation.talk(false)  // nor the talk key
@@ -253,11 +297,18 @@ final class CompanionModel: ObservableObject {
             MainActor.assumeIsolated {
                 self?.offer()
                 self?.keyboards.heartbeat()
+                self?.lookAtBatteries()
+                self?.trackpad?.look()
+                self?.matchTrackpad()
+                self?.setTrackpad(again: false)
                 self?.notebooks.forEach { $0.tick() }
             }
         })
         timers.append(Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.keyboards.collectCounts() }
+            MainActor.assumeIsolated {
+                self?.keyboards.collectCounts()
+                self?.setTrackpad(again: true)
+            }
         })
         // Common modes: they also run while a menu is open or a view is scrolling.
         for timer in timers { RunLoop.main.add(timer, forMode: .common) }
@@ -323,7 +374,38 @@ final class CompanionModel: ObservableObject {
 
     /// What this app does for the keyboards, told to them with every hello.
     private func offer() {
-        keyboards.offer(picker: clipboard.isWorking, talk: dictation.takesKey, pastes: clipboard.takesPaste)
+        keyboards.offer(picker: clipboard.isWorking, talk: dictation.takesKey, pastes: clipboard.takesPaste, swipes: SwipeShortcuts.ofThisMac())
+    }
+
+    /// Hands macOS what the Toucan2 says about its trackpad, and once it goes by that, has the keyboard send fine steps.
+    private func matchTrackpad() {
+        guard let trackpad else { return }
+        let toucan = keyboards.toucan
+        trackpad.numbers = trackpad.takesFineSteps ? toucan.trackpad ?? .coarse : .coarse
+        tellTrackpad(fine: toucan.state == .ready && toucan.trackpad != nil && trackpad.isSet)
+    }
+
+    private func tellTrackpad(fine: Bool) {
+        guard keyboards.toucan.fineTrackpad != fine else { return }
+        keyboards.toucan.fineTrackpad = fine
+        keyboards.toucan.tellOffers()
+    }
+
+    /// Has the keyboard's trackpad do as you set it. `again`, once a minute: a half that restarted has forgotten it.
+    private func setTrackpad(again: Bool) {
+        guard let keyboards, keyboards.toucan.state == .ready, keyboards.toucan.trackpad != nil else { return }
+        for setting in again ? trackpadDials.unusualSettings : trackpadDials.settings(since: toldTrackpad) {
+            keyboards.toucan.tryTrackpad(setting.which, setting.value)
+        }
+        toldTrackpad = trackpadDials
+        // Others to try, as "number:value" with commas between them (trackpad_try.c in the firmware has the numbers):
+        // `defaults write` puts them there.
+        let wanted = defaults.string(forKey: "trackpadTries") ?? ""
+        guard again || wanted != triedTrackpad else { return }
+        triedTrackpad = wanted
+        for setting in wanted.split(separator: ",").map({ $0.split(separator: ":").compactMap { Int($0) } }) where setting.count == 2 {
+            keyboards.toucan.tryTrackpad(setting[0], setting[1])
+        }
     }
 
     private static func status(of keyboard: KeyboardSession, on link: HIDLink) -> Status {
@@ -343,7 +425,10 @@ final class CompanionModel: ObservableObject {
             var now = was
             now.status = Self.status(of: session, on: link)
             now.build = session.build
+            (now.rightBuild, now.otherRightHalf) = (session.rightBuild, session.otherRightHalf)
             (now.hasPicker, now.hasSearch, now.hasTalk, now.hasPictures, now.sharesTotals) = (session.hasPicker, session.hasSearch, session.hasTalk, session.hasPictures, session.hasNotebook)
+            now.batteries = session.batteries
+            now.takesTrackpadSettings = session.trackpad != nil
             // Still known from before while it is asked again.
             now.countsRoutes = session.countsRoutes ?? was.countsRoutes
             now.countsMistakes = session.countsMistakes ?? was.countsMistakes
@@ -423,6 +508,9 @@ final class CompanionModel: ObservableObject {
             .min() ?? .infinity
     }
 
+    /// For the pictures of the screens: acts as if this one was used last.
+    func pretendInUse(_ board: Keyboard) { if demo { inUse = board } }
+
     /// For the popup test: acts as if the keyboard reported this layer, with the sample keymap.
     func pretendLayer(_ layer: Int) {
         guard demo else { return }
@@ -446,6 +534,26 @@ final class CompanionModel: ObservableObject {
             lastTyping = now
             remindedThisStretch = false
         }
+    }
+
+    /// Says that a half of the Toucan2 needs charging, a few seconds after you stop typing: while you type nobody
+    /// reads it, and long after that nobody is there.
+    private func lookAtBatteries() {
+        guard let batteries = self[.toucan].batteries else { return }
+        if totals(.toucan).note(batteries, build: self[.toucan].build) { totalsVersion += 1 }
+        let isFree = note == nil && clipboard.picker == nil && !dictation.isVisible
+        let quiet = isFree && (3..<60).contains(Self.secondsSinceInput(pointer: false))
+        guard let warning = batteryWarning.look(batteries, quiet: quiet, runsOut: { batteryHistory.runsOut($0) }) else { return }
+        showNote(warning, for: 20)
+    }
+
+    /// What the Toucan2's batteries did. Worked out again when there is more to go by, and now and then as time passes.
+    var batteryHistory: BatteryHistory {
+        if let known = knownHistory, known.version == totalsVersion, Date().timeIntervalSince(known.history.asOf) < 600 { return known.history }
+        let store = totals(.toucan)
+        let history = BatteryHistory(store.batteryReadings()) { store.activeMinutes(from: $0, to: $1) }
+        knownHistory = (totalsVersion, history)
+        return history
     }
 
     private func showBreakNote(_ text: String) { showNote(text, for: 20) }
@@ -594,7 +702,11 @@ final class CompanionModel: ObservableObject {
     }
 
     /// Whether the keyboard runs what is in the keymap folder.
-    enum FirmwareMatch { case notConnected, noFolder, doesNotSay, same, different }
+    enum FirmwareMatch {
+        case notConnected, noFolder, doesNotSay, same, different
+        /// The left half does, and the right half has other firmware.
+        case rightDiffers
+    }
 
     func firmwareMatch(_ board: Keyboard) -> FirmwareMatch {
         var folder: UInt32?
@@ -605,7 +717,8 @@ final class CompanionModel: ObservableObject {
         }
         guard let folder else { return .noFolder }
         guard self[board].isReady else { return .notConnected }
-        return self[board].build == 0 ? .doesNotSay : self[board].build == folder ? .same : .different
+        guard self[board].build == folder else { return self[board].build == 0 ? .doesNotSay : .different }
+        return self[board].otherRightHalf ? .rightDiffers : .same
     }
 
     /// Writes timing.h with these per-key terms added to the ones already there.
@@ -652,6 +765,18 @@ final class CompanionModel: ObservableObject {
 
     /// For the popup test: whether anything has been on the screen yet.
     var hasShownPopup: Bool { overlay.testState != nil }
+
+    /// For the preview pictures: a made-up history of the batteries, which can end with how they are now.
+    func pretendBatteries(days: Int, now: Batteries? = nil) {
+        let last = now.map { BatteryReading(at: Date(), $0, build: 2) }
+        knownHistory = (totalsVersion, BatteryHistory(Sample.batteries(days: days) + [last].compactMap { $0 }) { [store = totals(.toucan)] in store.activeMinutes(from: $0, to: $1) })
+    }
+
+    /// For the preview pictures: the Toucan2 runs what is in the folder, and its right half something else.
+    func pretendOtherRightHalf() {
+        states[.toucan]?.build = toucanFolder.flatMap(ToucanFirmware.fingerprint) ?? 0
+        states[.toucan]?.otherRightHalf = true
+    }
 
     /// For the popup test: acts as if new totals arrived.
     func pretendTotals() { totalsVersion += 1 }

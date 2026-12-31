@@ -106,6 +106,21 @@ public enum Sample {
         return map
     }
 
+    /// The same on the Toucan2, where Fun's right hand picks the computer and Boot can forget one.
+    public static var toucanKeymap: [[UInt16]] {
+        var map = fullKeymap
+        var boot: [UInt16] = [no, 0x7C00, no, no, no, no, no, no, no, no, 0x7C00, no]
+        boot += Array(repeating: no, count: 12)
+        boot += [no, 0x7792, no, no, no, no, no, no, no, no, no, no]
+        boot += [no, to(0), no, no, no, no]
+        let fun: [Int: UInt16] = [5: no, 7: 0x7784, 18: 0x7793, 19: 0x7794, 20: 0x7795, 21: 0x7796, 22: 0x7797]
+        for (i, key) in Layout.keys.enumerated() {
+            map[3][Layout.position(key, cols: cols)] = boot[i]
+            if let code = fun[i] { map[5][Layout.position(key, cols: cols)] = code }
+        }
+        return map
+    }
+
     /// keymap[layer][row * cols + col], six layers, like the keyboard reports it.
     public static var keymap: [[UInt16]] {
         var map = Array(repeating: Array(repeating: UInt16(0), count: rows * cols), count: 6)
@@ -141,6 +156,7 @@ public enum Sample {
         piantor.computerName = "MacBook Pro"
         fill(piantor, typed: 1, otherMac: work)
         fill(toucan, typed: 0.4, otherMac: CountsStore(url: nil, twin: work))
+        addTrackpad(to: toucan)
         return addHabit(to: piantor)
     }
 
@@ -168,6 +184,49 @@ public enum Sample {
         addTyping(of: otherMac, to: store)
     }
 
+    /// Weeks of a trackpad that slowly gets better: long moves went too far at first. `more`: what newer firmware counts.
+    public static func addTrackpad(to store: CountsStore, weeks: Int = 11, more: Bool = true, now: Date = Date()) {
+        for back in 0..<(7 * weeks) {
+            guard let day = Calendar.current.date(byAdding: .day, value: -back, to: now) else { continue }
+            let weekday = Calendar.current.component(.weekday, from: day)
+            if weekday == 1 || back % 17 == 9 { continue }
+            var c = CollectedTotals(layers: 0, positions: 0)
+            let busy = (weekday == 7 ? 0.4 : 1) * (0.8 + Double(back * 7 % 11) / 25)
+            // From 1 at the start to 0 now, a little uneven.
+            let early = Double(back) / Double(7 * weeks) + Double(back * 5 % 7 - 3) / 40
+            func n(_ usual: Double) -> UInt16 { UInt16(max(0, (usual * busy).rounded())) }
+            let aims = 260.0
+            c.trackpad = [n(aims), n(aims * (0.13 + 0.16 * early)), n(aims * (0.55 + 0.5 * early)), n(aims * (34 + 22 * early)), n(48), n(9), n(212),
+                          n(180), n(74), n(74 * (0.16 + 0.12 * early)), n(180 * (0.05 + 0.05 * early)), n(16)]
+            if more { c.trackpadMore = trackpadMore(aims: aims, early: early, n) }
+            store.add(c, on: day)
+        }
+    }
+
+    private static func trackpadMore(aims: Double, early: Double, _ n: (Double) -> UInt16) -> [UInt16] {
+        var more: [UInt16] = []
+        for long in [false, true] {
+            for way in [0.31, 0.27, 0.2, 0.22] {
+                let all = aims * way * (long ? 0.42 : 0.58)
+                let far = long ? 0.16 + 0.2 * early + (way == 0.31 ? 0.09 : 0) : 0.09
+                let short = long ? 0.07 : 0.12 + (way == 0.2 ? 0.08 : 0), aside = 0.06
+                more += [n(all * (1 - far - short - aside)), n(all * short), n(all * far), n(all * aside)]
+            }
+        }
+        let trips = 118.0
+        more += [n(trips * 0.6), n(trips * 0.22), n(trips * 0.07), n(trips * 0.11), n(trips * 71), n(trips * 64), n(trips * 23)]
+        let touches = 620.0
+        more += [n(touches), n(touches * 0.005), n(touches * 0.034), n(touches * 0.008), n(touches * 0.027)]
+        for row in 0..<TouchMap.rows {
+            for column in 0..<TouchMap.columns {
+                // Most of it a little right of the middle and low, where a finger rests.
+                let x = (Double(column) - 3.4) / 1.9, y = (Double(row) - 2.9) / 1.6
+                more.append(n(touches * (0.02 + 0.5 * exp(-(x * x + y * y) / 2))))
+            }
+        }
+        return more
+    }
+
     /// Two weeks of arrows that slowly make way for the keys that jump a word, taken up a few days ago.
     private static func addHabit(to store: CountsStore, now: Date = Date()) -> HabitPlan {
         let day = { (back: Int) in Calendar.current.date(byAdding: .day, value: -back, to: now) ?? now }
@@ -190,6 +249,26 @@ public enum Sample {
         var plan = HabitPlan()
         plan.start(.words, on: CountsStore.dayKey(day(4)))
         return plan
+    }
+
+    /// Made-up batteries over so many days: the left half, which talks to the Mac, goes twice as fast as the right one.
+    public static func batteries(days: Int, now: Date = Date(), calendar: Calendar = .current) -> [BatteryReading] {
+        var readings: [BatteryReading] = []
+        var left = days > 1 ? 96.0 : 84.0, right = days > 1 ? 71.0 : 95.0
+        for back in (0..<days).reversed() {
+            guard let day = calendar.date(byAdding: .day, value: -back, to: now) else { continue }
+            let weekend = calendar.isDateInWeekend(day)
+            if left < 19 { left = 99 }
+            if right < 16 { right = 98 }
+            for hour in [9, 11, 14, 16, 20] {
+                guard let at = calendar.date(bySettingHour: hour, minute: 10 + back % 7, second: 0, of: day), at <= now else { continue }
+                left -= weekend ? 0.5 : 1.4
+                right -= weekend ? 0.3 : 0.7
+                readings.append(BatteryReading(at: at, Batteries(left: Int(left), right: Int(right)), build: back > 12 ? 1 : 2))
+            }
+        }
+        if days == 1 { readings = Array(readings.prefix(2)) }
+        return readings
     }
 
     public static func addOtherMac(to store: CountsStore, now: Date = Date()) {

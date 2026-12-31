@@ -96,12 +96,12 @@ public enum Firmware {
     /// Where the keymap is inside a QMK userspace folder.
     public static let keymapPath = "keyboards/\(keyboard)/keymaps/\(keymap)"
 
-    /// The QMK userspace for a chosen folder: the folder itself, or `piantor` inside it, since
-    /// the repository keeps one folder per keyboard.
+    /// The QMK userspace for a chosen folder: the folder itself, or `piantor` inside it or next to it,
+    /// since the repository keeps one folder per keyboard and you may choose the Toucan2's.
     public static func userspace(at path: String) -> String {
         let has = { (folder: String) in FileManager.default.fileExists(atPath: "\(folder)/\(keymapPath)/keymap.c") }
-        let inside = "\(path)/piantor"
-        return !has(path) && has(inside) ? inside : path
+        let beside = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("piantor").path
+        return [path, "\(path)/piantor", beside].first(where: has) ?? path
     }
 
     /// Runs `qmk compile` in the userspace folder; returns the firmware file it made.

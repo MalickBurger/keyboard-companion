@@ -153,11 +153,12 @@ struct LayerOverlay: View {
     /// The keys of the habit you are working on.
     let quick: Set<Int>
 
-    @MainActor init(layer: Int, model: CompanionModel) {
+    /// Of the keyboard in use unless another is named.
+    @MainActor init(layer: Int, model: CompanionModel, board: Keyboard? = nil) {
         self.layer = layer
         let habit = model.habits.current.flatMap { model.habits.stuck($0) == nil ? model.habitKeys($0) : nil }
         quick = habit?.layer == layer ? habit?.quick ?? [] : []
-        content = KeymapContent(model: model)
+        content = KeymapContent(model: model, board: board)
     }
 
     var body: some View {

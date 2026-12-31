@@ -28,6 +28,29 @@ enum Heat {
     }
 }
 
+/// What the lightest and the strongest of these colours stand for.
+struct HeatScale: View {
+    @Environment(\.colorScheme) private var scheme
+    let low: String
+    let high: String
+
+    var body: some View {
+        let dark = scheme == .dark
+        HStack(spacing: 7) {
+            Text(low)
+            LinearGradient(colors: [Heat.colors(0, dark: dark).fill, Heat.colors(1, dark: dark).fill], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 110, height: 8)
+                .clipShape(Capsule())
+            Text(high).frame(width: 44, alignment: .leading)
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Colour scale from \(low) to \(high)")
+    }
+}
+
 struct HeatmapView: View {
     @EnvironmentObject private var model: CompanionModel
     @Environment(\.colorScheme) private var scheme
@@ -87,7 +110,7 @@ struct HeatmapView: View {
                             .frame(width: 270)
                         InfoButton(text: about)
                         Spacer()
-                        scale(mistakes ? "0%" : "1", mistakes ? percent(peak) : Int(peak).formatted(.number.notation(.compactName)), dark: dark)
+                        HeatScale(low: mistakes ? "0%" : "1", high: mistakes ? percent(peak) : Int(peak).formatted(.number.notation(.compactName)))
                             .opacity(total > 0 ? 1 : 0)
                     }
                     Board(keys: content.keys, unit: 68) { key in
@@ -201,21 +224,6 @@ struct HeatmapView: View {
 
     private func empty(_ text: String) -> some View {
         Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func scale(_ low: String, _ high: String, dark: Bool) -> some View {
-        HStack(spacing: 7) {
-            Text(low)
-            LinearGradient(colors: [Heat.colors(0, dark: dark).fill, Heat.colors(1, dark: dark).fill], startPoint: .leading, endPoint: .trailing)
-                .frame(width: 110, height: 8)
-                .clipShape(Capsule())
-            Text(high).frame(width: 44, alignment: .leading)
-        }
-        .font(.caption)
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Colour scale from \(low) to \(high)")
     }
 
     // MARK: Words

@@ -57,8 +57,25 @@ struct SettingsView: View {
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    Card(title: "Trackpad") {
+                        SettingRow("Move and scroll like the Mac's trackpad", model.trackpadIsPossible ? "For the Toucan2, at the speeds set for your Mac's trackpad" : "This Mac has no trackpad to take after",
+                                   isOn: $model.trackpadLikeMac)
+                            .disabled(!model.trackpadIsPossible)
+                        Divider().opacity(0.6)
+                        TrackpadDialRow("Scroll speed", .scrolling, worksWithout: false)
+                        TrackpadDialRow("Glide", .glide, worksWithout: false)
+                        TrackpadDialRow("Small movements", .still)
+                        TrackpadDialRow("Hold to drag", .hold)
+                        HStack {
+                            Text(model[.toucan].isReady && !model[.toucan].takesTrackpadSettings ? "Most of these need the firmware update" : "Kept on this Mac")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Reset") { model.trackpadDials = TrackpadDials() }.controlSize(.small).disabled(model.trackpadDials.areUsual)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                     Card(title: "Your totals", info: "The keyboard carries the last two months of each Mac's totals. A Mac adds its own every ten minutes while you type, and picks up the others' when you plug the keyboard in.") {
-                        Text("How often each key was pressed, by day, and which keys that type nothing follow each other, such as copy and paste. Never what you typed. Kept on your Macs and on the keyboard, which carries them between the Macs.")
+                        Text("How often each key was pressed, by day, and which keys that type nothing follow each other, such as copy and paste. Of the trackpad: how often, how well the pointer gets there, and which parts of the pad you touch. Never what you typed, or where on the screen you were. Kept on your Macs and on the keyboard, which carries them between the Macs.")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Text("Name of this Mac")
@@ -87,7 +104,7 @@ struct SettingsView: View {
         .confirmationDialog("Erase collected totals?", isPresented: $confirmErase) {
             Button("Erase everything", role: .destructive) { model.eraseTotals() }
         } message: {
-            Text("This can't be undone. It erases the totals of both keyboards on this Mac, and on each keyboard when it is next connected. Your other Macs keep what they have, and share their own typing again when a keyboard is next used there.")
+            Text("This can't be undone. It erases the totals of both keyboards and the history of the batteries on this Mac, and on each keyboard when it is next connected. Your other Macs keep what they have, and share their own typing again when a keyboard is next used there.")
         }
     }
 
@@ -139,6 +156,57 @@ private struct MacNameField: View {
         guard text != model.macName else { return }
         model.renameMac(text)
         text = model.macName
+    }
+}
+
+/// One thing to set about the trackpad: what it is now stands under its name.
+private struct TrackpadDialRow: View {
+    @EnvironmentObject private var model: CompanionModel
+    let title: String
+    let dial: TrackpadDial
+    /// Whether it does something while the trackpad isn't like the Mac's.
+    let worksWithout: Bool
+    /// While it is dragged; it is set once you let go.
+    @State private var dragged: Int?
+
+    init(_ title: String, _ dial: TrackpadDial, worksWithout: Bool = true) {
+        self.title = title
+        self.dial = dial
+        self.worksWithout = worksWithout
+    }
+
+    private var works: Bool {
+        guard worksWithout || (model.trackpadLikeMac && model.trackpadIsPossible) else { return false }
+        return dial == .scrolling || !model[.toucan].isReady || model[.toucan].takesTrackpadSettings
+    }
+
+    var body: some View {
+        let value = dragged ?? model.trackpadDials[dial]
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(dial.text(value)).font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Slider(value: Binding(get: { Double(value) }, set: { moved(to: $0) }), in: Double(dial.range.lowerBound)...Double(dial.range.upperBound)) { dragging in
+                if !dragging, let value = dragged {
+                    model.trackpadDials[dial] = value
+                    dragged = nil
+                }
+            }
+            .controlSize(.small)
+            .labelsHidden()
+            .accessibilityLabel(title)
+            .accessibilityValue(dial.text(value))
+            .frame(width: 150)
+        }
+        .disabled(!works)
+        .opacity(works ? 1 : 0.5)
+    }
+
+    /// Rounded here, as a slider with steps of its own draws a mark for each.
+    private func moved(to place: Double) {
+        dragged = Int((place / Double(dial.step)).rounded()) * dial.step
     }
 }
 

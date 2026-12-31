@@ -4,8 +4,8 @@ import SwiftUI
 /// The parts of the app's one window.
 enum AppSection: String, CaseIterable, Identifiable {
     case keymap = "Keymap", practice = "Practice", clipboard = "Clipboard"
-    case heatmap = "Heatmap", fingers = "Fingers", timing = "Timing", rhythm = "Rhythm", duplicates = "Duplicates", habits = "Habits"
-    case update = "Firmware", settings = "Settings"
+    case heatmap = "Heatmap", fingers = "Fingers", timing = "Timing", rhythm = "Rhythm", duplicates = "Duplicates", habits = "Habits", trackpad = "Trackpad"
+    case battery = "Battery", update = "Firmware", settings = "Settings"
     var id: String { rawValue }
 
     var icon: String {
@@ -19,18 +19,20 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .rhythm: "chart.bar"
         case .duplicates: "arrow.triangle.branch"
         case .habits: "checkmark.seal"
+        case .trackpad: "cursorarrow.motionlines"
+        case .battery: "battery.75percent"
         case .update: "cpu"
         case .settings: "gearshape"
         }
     }
 
     /// Whether it shows totals from the keyboard, which are worth fetching when it opens.
-    var showsTotals: Bool { [.heatmap, .fingers, .timing, .rhythm, .duplicates, .habits].contains(self) }
+    var showsTotals: Bool { [.heatmap, .fingers, .timing, .rhythm, .duplicates, .habits, .trackpad].contains(self) }
 
     static let groups: [(title: String?, sections: [AppSection])] = [
         (nil, [.keymap, .practice, .clipboard]),
-        ("Your typing", [.heatmap, .fingers, .timing, .rhythm, .duplicates, .habits]),
-        ("Setup", [.update, .settings]),
+        ("Your typing", [.heatmap, .fingers, .timing, .rhythm, .duplicates, .habits, .trackpad]),
+        ("Setup", [.battery, .update, .settings]),
     ]
 }
 
@@ -76,6 +78,8 @@ struct MainView: View {
         case .rhythm: RhythmView(period: $period, source: $source, board: $board)
         case .duplicates: DuplicatesView(period: $period, source: $source, board: $board)
         case .habits: HabitsView()
+        case .trackpad: TrackpadView(period: $period, source: $source)
+        case .battery: BatteryView()
         case .update: UpdateView()
         case .settings: SettingsView()
         }
@@ -165,12 +169,14 @@ struct PeriodPicker: View {
 
 /// Which typing the page shows: on which keyboard, and at which Mac. `watched`: the page needs counts that only an
 /// app collects, so what the keyboard counted by itself isn't a choice there. `oneBoard`: it is about one keyboard.
+/// `fixedBoard`: and only one of them has it.
 struct SourcePicker: View {
     @EnvironmentObject private var model: CompanionModel
     @Binding var source: CountsStore.Source
     @Binding var board: Keyboard?
     var watched = false
     var oneBoard = false
+    var fixedBoard = false
 
     var body: some View {
         let _ = model.totalsVersion
@@ -178,9 +184,11 @@ struct SourcePicker: View {
         let choices = model.sources(of: shownBoard, watched: watched)
         let shown = model.source(source, of: shownBoard, watched: watched)
         Menu {
-            Picker("Keyboard", selection: Binding(get: { shownBoard }, set: { board = $0 })) {
-                if !oneBoard { Text("Both keyboards").tag(Keyboard?.none) }
-                ForEach(Keyboard.allCases) { Text($0.rawValue).tag(Keyboard?.some($0)) }
+            if !fixedBoard {
+                Picker("Keyboard", selection: Binding(get: { shownBoard }, set: { board = $0 })) {
+                    if !oneBoard { Text("Both keyboards").tag(Keyboard?.none) }
+                    ForEach(Keyboard.allCases) { Text($0.rawValue).tag(Keyboard?.some($0)) }
+                }
             }
             Picker("Whose typing", selection: Binding(get: { shown }, set: { source = $0 })) {
                 ForEach(choices, id: \.source) { Text($0.title).tag($0.source) }
@@ -244,17 +252,27 @@ extension CompanionModel {
     var statusLine: String {
         switch self[inUse].status {
         case .ready:
-            (["\(Keycodes.layerName(topLayer)) layer"] + (capsWord ? ["Caps Word"] : []) + (recording ? ["Recording"] : [])).joined(separator: " · ")
+            stateLine
         case .waiting: inUse == .toucan ? "It answers once you type on this Mac with it." : "Waiting for it to answer. If this stays, update its firmware."
         case .searching: "Plug in the Piantor, or connect the Toucan2."
         case .outdated: "Typing works. The popup and totals wait for the update."
         }
     }
 
+    /// What is on right now, and below it how full the batteries are.
+    private var stateLine: String {
+        var on = ["\(Keycodes.layerName(topLayer)) layer"]
+        if capsWord { on.append("Caps Word") }
+        if recording { on.append("Recording") }
+        let line = on.joined(separator: " · ")
+        guard let batteries = self[inUse].batteries?.line else { return line }
+        return line + "\n" + batteries
+    }
+
     /// Something for the keyboard is ready in the keymap folder, or its firmware is too old.
     var needsFirmware: Bool { Keyboard.allCases.contains(where: needsFirmware) }
     func needsFirmware(_ board: Keyboard) -> Bool {
         if case .outdated = self[board].status { return true }
-        return firmwareMatch(board) == .different
+        return [.different, .rightDiffers].contains(firmwareMatch(board))
     }
 }

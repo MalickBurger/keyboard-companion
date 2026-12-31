@@ -25,6 +25,10 @@ public struct CollectedTotals: Equatable, Sendable {
     /// Runs of keys that type nothing, and whether the keyboard counts them.
     public var runs: [KeyRun] = []
     public var countsRuns = false
+    /// What was done on the trackpad, in the order of TrackpadCount; empty if nothing was.
+    public var trackpad: [UInt16] = []
+    /// What else was counted there, in the order of TrackpadMore; empty if nothing was.
+    public var trackpadMore: [UInt16] = []
 
     public init(layers: Int, positions: Int) {
         let empty = Array(repeating: Array(repeating: UInt16(0), count: positions), count: layers)
@@ -78,6 +82,14 @@ public final class KeyboardSession {
     public private(set) var hasNotebook = false
     /// Whether the firmware has Enter + G, and leaves a paste to the app when told to.
     public private(set) var hasPictures = false
+    /// How full its batteries were at the last hello; nil if it has none or doesn't say.
+    public private(set) var batteries: Batteries?
+    /// How fine its trackpad can be; nil if it has none or doesn't say.
+    public private(set) var trackpad: TrackpadNumbers?
+    /// The Toucan2's right half: which firmware it has, 0 if that isn't known, and whether that is another than goes with
+    /// the left half's.
+    public private(set) var rightBuild: UInt32 = 0
+    public private(set) var otherRightHalf = false
     /// How many pages its notebook has, and how much of one fits in a report.
     public private(set) var notebookPages = 256
     var perFill: Int { Wire.perFill(numbered: number != 0) }
@@ -92,6 +104,10 @@ public final class KeyboardSession {
     public var takesTalk = false
     /// Whether the app wants to do the next paste itself; told the same way.
     public var takesPaste = false
+    /// The modifiers for swipes of three fingers (see SwipeShortcuts); told the same way.
+    public var swipes: [UInt8]?
+    /// Whether the app has the Mac go by the trackpad's fine steps; told the same way.
+    public var fineTrackpad = false
 
     /// How often to say hello, in seconds: at every heartbeat, or less often to spare a battery.
     public var helloEvery: TimeInterval = 0
@@ -150,7 +166,7 @@ public final class KeyboardSession {
     }
     var awayChunks: Int { positions == 0 ? 0 : (positions + Wire.awayPerChunk - 1) / Wire.awayPerChunk }
     /// Requests that are part of a collection: each must be answered, or given up on, before it is done.
-    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger, .run, .collect].map(\.rawValue))
+    private static let counted = Set([Wire.Command.counts, .timing, .routes, .sameFinger, .run, .trackpad, .trackpadMore, .collect].map(\.rawValue))
     private static let extras = Set([Wire.Command.routes, .sameFinger].map(\.rawValue))
     /// Requests that change nothing on the keyboard if repeated, so a lost one is sent again.
     private static let retried = Set([Wire.Command.keymap, .awaySummary, .awayCounts, .awayClear,
@@ -200,6 +216,10 @@ public final class KeyboardSession {
         hasTalk = false
         hasNotebook = false
         hasPictures = false
+        batteries = nil
+        trackpad = nil
+        fineTrackpad = false
+        (rightBuild, otherRightHalf) = (0, false)
         countsAtOnce = false
         countsRuns = false
         collection = CollectedTotals(layers: 0, positions: 0)
@@ -222,7 +242,7 @@ public final class KeyboardSession {
         pump(now: now)
     }
 
-    private var hello: [UInt8] { Wire.hello(picker: offersPicker, talk: takesTalk, pastes: takesPaste) }
+    private var hello: [UInt8] { Wire.hello(picker: offersPicker, talk: takesTalk, pastes: takesPaste, swipes: swipes, fineTrackpad: fineTrackpad) }
 
     /// Tells the keyboard at once what the app does for it now, ahead of anything waiting.
     public func tellOffers() {
@@ -230,6 +250,17 @@ public final class KeyboardSession {
         queue.removeAll { $0[1] == Wire.Command.hello.rawValue }
         queue.insert(hello, at: 0)
         pump()
+    }
+
+    /// The app quits, and with it goes what it did for the trackpad. There is no time to wait for an answer.
+    public func leaveTrackpad() {
+        guard fineTrackpad else { return }
+        fineTrackpad = false
+        _ = deliver(hello)
+    }
+
+    public func tryTrackpad(_ which: Int, _ value: Int) {
+        if state == .ready { enqueue(Wire.tryTrackpad(which, value)) }
     }
 
     /// Asks for the press totals; `collected` is called once all replies are in.
@@ -396,6 +427,9 @@ public final class KeyboardSession {
             hasNotebook = said.notebook
             notebookPages = said.pages
             hasPictures = said.pictures
+            batteries = said.batteries
+            trackpad = said.trackpad
+            (rightBuild, otherRightHalf) = (said.rightBuild, said.otherRightHalf)
             countsAtOnce = said.countsAtOnce
             countsRuns = said.runs
             if said.number != number {
@@ -448,6 +482,12 @@ public final class KeyboardSession {
             Self.add(counts, at: chunk * Wire.perChunk, to: &collection.sameFinger)
         case let .run(_, _, run) where countsAtOnce:
             if let run { collection.runs.append(run) }
+        case let .trackpad(counts):
+            if collection.trackpad.isEmpty { collection.trackpad = Array(repeating: 0, count: TrackpadCount.allCases.count) }
+            Self.add(counts, at: 0, to: &collection.trackpad)
+        case let .trackpadMore(from, counts):
+            if collection.trackpadMore.isEmpty { collection.trackpadMore = Array(repeating: 0, count: TrackpadMore.size) }
+            Self.add(counts, at: from, to: &collection.trackpadMore)
         case .collected:
             countsMistakes = true
             countsRoutes = true
@@ -541,7 +581,7 @@ public final class KeyboardSession {
                 countsRoutes = false
                 countReplied()
             }
-        case .awayCleared, .boot, .setLayer, .layers, .caps, .recording, .picker, .pickerKey, .search, .talk, .pasted:
+        case .awayCleared, .boot, .setLayer, .layers, .caps, .recording, .picker, .pickerKey, .search, .talk, .pasted, .triedTrackpad:
             break
         }
         // It is still at it, so its time isn't up.

@@ -21,8 +21,8 @@ public enum Wire {
     public enum Command: UInt8 {
         case hello = 0x01, keymap = 0x02, counts = 0x03, setLayer = 0x04
         case awaySummary = 0x05, awayCounts = 0x06, awayClear = 0x07, boot = 0x08, timing = 0x09
-        case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C, collect = 0x0D, run = 0x0E
-        case layersEvent = 0x10, capsEvent = 0x11, recordingEvent = 0x12, pickerEvent = 0x13, pickerKeyEvent = 0x14, searchEvent = 0x15, talkEvent = 0x16
+        case routes = 0x0A, sameFinger = 0x0B, paste = 0x0C, collect = 0x0D, run = 0x0E, trackpad = 0x0F
+        case layersEvent = 0x10, capsEvent = 0x11, recordingEvent = 0x12, pickerEvent = 0x13, pickerKeyEvent = 0x14, searchEvent = 0x15, talkEvent = 0x16, tryTrackpad = 0x17, trackpadMore = 0x18
         case notebookList = 0x20, notebookRead = 0x21, notebookFill = 0x22, notebookSave = 0x23, notebookForget = 0x24, unknown = 0xFF
     }
 
@@ -41,6 +41,12 @@ public enum Wire {
         public var number: UInt8 = 0
         /// How many pages its notebook has.
         public var pages = 256
+        /// The Toucan2's right half: which firmware it has, 0 if that isn't known, and whether that is another than goes with the left's.
+        public var rightBuild: UInt32 = 0, otherRightHalf = false
+        /// Nil for a keyboard without any, or with firmware that doesn't say.
+        public var batteries: Batteries?
+        /// Nil for a keyboard without a trackpad, or with firmware that doesn't say.
+        public var trackpad: TrackpadNumbers?
 
         public init() {}
     }
@@ -67,6 +73,12 @@ public enum Wire {
         case sameFinger(chunk: Int, counts: [UInt16])
         /// One of the runs since last asked, nil when there is none, and how many there are after it.
         case run(index: Int, left: Int, KeyRun?)
+        /// What was done on the trackpad since last asked, in the order of TrackpadCount.
+        case trackpad([UInt16])
+        /// A part of what else it counted, and where that is in the list (see TrackpadMore).
+        case trackpadMore(from: Int, [UInt16])
+        /// Whether the trackpad took a setting to try.
+        case triedTrackpad(which: Int, ok: Bool)
         /// V is being held for the clipboard picker, or no longer. `plain`: let go after Space, so
         /// the newest copy is to be pasted as plain text. `yours`: let go, and the paste is this app's.
         case picker(open: Bool, plain: Bool, yours: Bool = false)
@@ -101,8 +113,16 @@ public enum Wire {
 
     /// `picker`: this app has a clipboard history for the keyboard's picker, which it can search.
     /// `talk`: it does the listening while the talk key is held. `pastes`: it does the next paste, too.
-    public static func hello(picker: Bool = false, talk: Bool = false, pastes: Bool = false) -> [UInt8] {
-        report([Command.hello.rawValue, (picker ? 3 : 0) | (talk ? 4 : 0) | (pastes ? 8 : 0)])
+    /// `swipes`: the modifiers of the shortcuts for three fingers (see SwipeShortcuts); it also takes the trackpad's counts,
+    /// those in TrackpadMore as well, which a keyboard keeps from an app that would lose them.
+    /// `fineTrackpad`: it has the Mac go by the trackpad's fine steps.
+    public static func hello(picker: Bool = false, talk: Bool = false, pastes: Bool = false, swipes: [UInt8]? = nil, fineTrackpad: Bool = false) -> [UInt8] {
+        let offers: UInt8 = (picker ? 3 : 0) | (talk ? 4 : 0) | (pastes ? 8 : 0) | (swipes == nil ? 0 : 16 | 64) | (fineTrackpad ? 32 : 0)
+        return report([Command.hello.rawValue, offers] + (swipes ?? []))
+    }
+    /// Tries a setting of the trackpad, by its number in the firmware (trackpad_try.c), until the keyboard restarts.
+    public static func tryTrackpad(_ which: Int, _ value: Int) -> [UInt8] {
+        report([Command.tryTrackpad.rawValue, UInt8(clamping: which), low(value), high(value)])
     }
     /// What won't end in a paste after all: a search closed without a choice, or nothing said.
     public enum Unpasted: UInt8 { case search = 1, talk = 2 }
@@ -172,6 +192,14 @@ public enum Wire {
             hello.runs = has(6)
             hello.number = r[18]
             hello.pages = r[19] == 0 ? 256 : Int(r[19])
+            if has(7) {
+                let level = { (at: Int) -> Int? in r[at] == 0 ? nil : Int(r[at]) }
+                hello.batteries = Batteries(left: level(20), right: level(21), cables: Int(r[22]))
+                (hello.otherRightHalf, hello.rightBuild) = (r[22] & 64 != 0, u32(r, 27))
+            }
+            if u16(r, 23) > 0, r[25] > 0, r[26] > 0 {
+                hello.trackpad = TrackpadNumbers(perInch: Int(u16(r, 23)), perStep: Int(r[25]), everyMs: Int(r[26]))
+            }
             return .hello(hello)
         case .keymap:
             let n = min(Int(r[4]), perChunk)
@@ -205,6 +233,12 @@ public enum Wire {
         case .run:
             let steps = (0..<min(Int(r[4]), runSteps)).map { KeyRun.Step(u16(r, 7 + 3 * $0), times: Int(r[9 + 3 * $0])) }
             return .run(index: Int(r[2]), left: Int(r[3]), steps.isEmpty ? nil : KeyRun(steps, count: Int(u16(r, 5))))
+        case .trackpad:
+            return .trackpad(TrackpadCount.allCases.indices.map { u16(r, 2 + 2 * $0) })
+        case .trackpadMore:
+            return .trackpadMore(from: Int(r[2]), (0..<TrackpadMore.perReport).map { u16(r, 3 + 2 * $0) })
+        case .tryTrackpad:
+            return .triedTrackpad(which: Int(r[2]), ok: r[3] != 0)
         case .layersEvent:
             return .layers(topLayer: Int(r[2]), state: u32(r, 3))
         case .capsEvent:

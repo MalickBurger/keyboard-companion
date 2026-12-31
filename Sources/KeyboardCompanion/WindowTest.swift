@@ -68,6 +68,12 @@ enum WindowTest {
         check(content.answers(to: "paste").first?.steps == "Hold the right inner thumb, then press V" && content.answers(to: "talk").first?.steps == "Hold the right outer thumb a moment",
               "what a key does when held says to hold it")
 
+        let toucan = KeymapContent(model: model, board: .toucan), fun = "Hold the left middle thumb and the right middle thumb, then press "
+        check(toucan.answers(to: "device 2").map(\.steps) == [fun + "J"] && toucan.answers(to: "the cable").map(\.steps) == [fun + "U"],
+              "the Toucan2 picks its computer with one press on Fun")
+        check(toucan.answers(to: "forget").map(\.steps) == [fun + "P. Let go, then press Z"], "and forgets one on Boot, saying how to get there")
+        check(content.answers(to: "bluetooth").isEmpty, "and the Piantor has none")
+
         check(content.answers(to: "previous app").map(\.steps) == ["Press F + J together"], "searching for the previous app says to press F and J")
         check(content.answers(to: "claude").map(\.steps) == ["Press D + K together"], "and for Claude to press D and K")
 

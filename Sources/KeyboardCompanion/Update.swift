@@ -40,7 +40,7 @@ final class FirmwareUpdater: ObservableObject {
                 (try await Firmware.build(userspace: URL(fileURLWithPath: model.userspacePath), log: log), nil)
             }
         case .toucan:
-            toucanUpdate(model.toucanFolder, link: link, log: log)
+            toucanUpdate(model.toucanFolder, says: model[.toucan].rightBuild, link: link, log: log)
         }
         task = Task {
             await update.run { [weak self] in self?.step = $0 }
@@ -48,14 +48,15 @@ final class FirmwareUpdater: ObservableObject {
         }
     }
 
-    /// The right half needs its file only when this Mac hasn't put the same on it before.
-    private func toucanUpdate(_ folder: URL?, link: FirmwareUpdate.Link, log: @escaping @Sendable (String) -> Void) -> FirmwareUpdate {
-        let right = folder.flatMap(ToucanFirmware.rightHalf).map(Int.init), key = "toucanRightHalf"
+    /// The right half gets its file only when it needs it. `says`: the firmware it says it has.
+    private func toucanUpdate(_ folder: URL?, says: UInt32, link: FirmwareUpdate.Link, log: @escaping @Sendable (String) -> Void) -> FirmwareUpdate {
+        let right = folder.flatMap(ToucanFirmware.rightHalf), key = "toucanRightHalf"
+        let needsIt = ToucanFirmware.rightNeedsIt(right, says: says, put: UserDefaults.standard.integer(forKey: key))
         return FirmwareUpdate(.toucan, drive: ToucanFirmware.drive, link: link, version: { folder.flatMap(ToucanFirmware.fingerprint) }, get: {
             guard let folder else { throw ToucanFirmware.Failure.noFolder }
             let files = try await ToucanFirmware.fetch(folder, log: log)
-            return (files.left, right == nil || UserDefaults.standard.integer(forKey: key) != right ? files.right : nil)
-        }, rightDone: { UserDefaults.standard.set(right, forKey: key) })
+            return (files.left, needsIt ? files.right : nil)
+        }, rightDone: { UserDefaults.standard.set(right.map { Int($0) }, forKey: key) })
     }
 
     /// Asks the update to stop. `step` follows once the build has really ended, so a second
@@ -155,8 +156,11 @@ struct UpdateView: View {
         switch match {
         case .same: return ("checkmark.circle.fill", Theme.good, "Up to date", "The \(board.rawValue) runs what is in your keymap folder.")
         case .different: return ("arrow.up.circle.fill", Theme.warning, "Changes to install", "Your keymap folder has changes that aren't on the \(board.rawValue) yet.\(board == .toucan ? " Commit and push them first: GitHub builds what is on the main branch." : "")")
+        case .rightDiffers: return ("arrow.up.circle.fill", Theme.warning, "The right half needs it too", "The left half runs what is in your keymap folder, but the right half has other firmware. Update again, and move the cable when the app asks for it.")
         case .doesNotSay: return ("questionmark.circle.fill", .secondary, "Can't compare yet", "The firmware on the keyboard doesn't say which keymap it was built from. After the next update it does.")
         case .notConnected: return ("cable.connector.slash", .secondary, "Not connected", "Plug in the \(board.rawValue) to compare it with your keymap folder. You can also update it by hand.")
+        case .noFolder where board == .toucan && model[.toucan].otherRightHalf:
+            return ("exclamationmark.triangle.fill", Theme.warning, "The halves don't match", "The right half has other firmware than goes with the left one. Update the keyboard from the Mac that has your keymap, or choose its folder below.")
         case .noFolder: return ("folder.badge.questionmark", .secondary, "No keymap folder here", "Update the keyboard from the Mac that has your keymap, or choose its folder below.")
         }
     }

@@ -43,6 +43,14 @@ struct Legend: Equatable {
         "repeat": ("repeat", nil, "Repeat the last key"),
         "select word": ("character.cursor.ibeam", "select word", "Select word"),
         "boot": ("bolt.fill", "flash", "Flashing mode"),
+        "USB / BT": ("cable.connector", "USB / BT", "Switch between USB and Bluetooth"),
+        "USB": ("cable.connector", "USB", "Type on the computer at the end of the cable"),
+        "forget": ("xmark.circle", "forget", "Forget the pairing with the Bluetooth device picked last"),
+        "device 1": ("1.circle", "device", "Type on Bluetooth device 1"),
+        "device 2": ("2.circle", "device", "Type on Bluetooth device 2"),
+        "device 3": ("3.circle", "device", "Type on Bluetooth device 3"),
+        "device 4": ("4.circle", "device", "Type on Bluetooth device 4"),
+        "device 5": ("5.circle", "device", "Type on Bluetooth device 5"),
         "⌘⌃ swap": ("arrow.left.arrow.right", "⌘⌃ swap", "Swap ⌘ and ⌃ (for Windows)"),
         "⌫": ("delete.left", nil, "Backspace"),
         "⌫ word": ("delete.left", "word", "Delete word"),
@@ -420,8 +428,14 @@ struct KeymapContent {
         if layer == both.opens, let a = keys.first(where: { isHeld($0, on: both.first) }), let b = keys.first(where: { isHeld($0, on: both.second) }) {
             return "Hold \(place(a)) and \(place(b)), then press \(place(key))"
         }
-        guard let hold = keys.first(where: { isHeld($0, on: layer) }) else { return "Press \(place(key))" }
-        return "Hold \(place(hold)), then press \(place(key))"
+        if let hold = keys.first(where: { isHeld($0, on: layer) }) { return "Hold \(place(hold)), then press \(place(key))" }
+        // A layer that stays on once a key on another one has switched to it, such as Boot.
+        for from in keymap.indices where from == 0 || KeymapGuide.isHeld(layer: from, base: keymap[0]) {
+            if let way = keys.first(where: { keymap[from][position($0)] == 0x5200 + UInt16(layer) }) {
+                return "\(steps(way, on: from)). Let go, then press \(place(key))"
+            }
+        }
+        return "Press \(place(key))"
     }
 
     /// Which keys hold each modifier, such as "⌘ is A or ⏎".

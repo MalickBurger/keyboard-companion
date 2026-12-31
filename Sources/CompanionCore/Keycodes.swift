@@ -170,6 +170,10 @@ public enum Keycodes {
         case 0x5260...0x527F: return KeyLabel(layerName(Int(keycode & 0x1F)), sub: "toggle", kind: .layer)
         case 0x5280...0x529F: return KeyLabel(layerName(Int(keycode & 0x1F)), sub: "once", kind: .layer)
         case 0x52A0...0x52BF: return KeyLabel(modifiers(keycode & 0x1F), sub: "once", kind: .modifier)
+        case 0x7781: return KeyLabel("USB / BT", kind: .special)  // the Toucan2's, like the three below
+        case 0x7784: return KeyLabel("USB", kind: .special)
+        case 0x7792: return KeyLabel("forget", kind: .special)
+        case 0x7793...0x7797: return KeyLabel("device \(keycode - 0x7792)", kind: .special)
         case 0x7C00: return KeyLabel("boot", kind: .special)
         case 0x7C53: return KeyLabel("record", kind: .special)
         case 0x7E45: return KeyLabel("replay", kind: .special)

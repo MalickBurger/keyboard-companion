@@ -1,7 +1,8 @@
 import Foundation
 
 /// Per-day press totals for each key position and layer, of one keyboard or of both together. Only totals are
-/// kept: no times, and no order but that of keys that type nothing, so nothing typed can be read back from them.
+/// kept: no times but those of a battery's level, and no order but that of keys that type nothing, so nothing typed
+/// can be read back from them.
 public final class CountsStore {
     public enum Period: String, CaseIterable, Identifiable, Sendable {
         case today = "Today", week = "Last 7 days", all = "All time"
@@ -28,6 +29,8 @@ public final class CountsStore {
         var activeMinutes: [Int]?  // minutes of steady typing in each hour
         var routes: [String: Int]?  // uses of each modifier shortcut and combo, by RouteUse.id
         var sameFinger: [Int]?  // same-finger presses in a row, finger * 3 + jump
+        var trackpad: [String: Int]?  // what was done on it, by TrackpadCount
+        var misses: [Int]?, trips: [Int]?, touches: [Int]?  // more of it, see TrackpadTotals.swift
         var runs: [String: [Int]]?  // keys that type nothing, one after the other: times and presses, by RunPattern.id
 
         /// Of a day that is over, and of what goes to the other Macs: only the runs that were made more than twice, and
@@ -86,6 +89,8 @@ public final class CountsStore {
         var others: [String: Other]?
         /// The totals were erased, and the pages on the keyboard are yet to follow.
         var erasePages: Bool?
+        /// How full the batteries were, by day (see BatteryReading).
+        var battery: [String: [[Int]]]?
     }
 
     /// What the other Macs need to know about one to read its days.
@@ -102,6 +107,7 @@ public final class CountsStore {
     struct SharedDay: Codable {
         var here: Day?
         var away: Day?
+        var battery: [[Int]]?
     }
 
     struct Other: Codable {
@@ -110,6 +116,7 @@ public final class CountsStore {
         var away: [String: Day] = [:]
         /// The version of each page taken over, by day number.
         var versions: [String: UInt32] = [:]
+        var battery: [String: [[Int]]]?
     }
 
     /// Where counts start again after a change: what the day of the change had counted before it
@@ -322,6 +329,18 @@ public final class CountsStore {
             for (i, n) in c.sameFinger.enumerated() { total[i] += Int(n) }
             day.sameFinger = total
         }
+        for (what, n) in zip(TrackpadCount.allCases, c.trackpad) where n > 0 {
+            day.trackpad = day.trackpad ?? [:]
+            day.trackpad?[what.rawValue, default: 0] += Int(n)
+        }
+        func addMore(_ range: Range<Int>, to total: inout [Int]?) {
+            let more = c.trackpadMore.dropFirst(range.lowerBound).prefix(range.count).map(Int.init)
+            guard let last = more.lastIndex(where: { $0 > 0 }) else { return }
+            Self.add(Array(more[...last]), to: &total)
+        }
+        addMore(TrackpadMore.misses, to: &day.misses)
+        addMore(TrackpadMore.trips, to: &day.trips)
+        addMore(TrackpadMore.touches, to: &day.touches)
         if file.runsSince == nil, c.countsRuns { file.runsSince = key }
         if !c.runs.isEmpty {
             var runs = day.runs ?? [:]
@@ -441,11 +460,18 @@ public final class CountsStore {
             for case let layer? in layers {
                 for counts in layer.values { sum += counts.reduce(0, +) }
             }
-            let lists: [[Int]?] = [day.hours, day.activeMinutes, day.sameFinger]
+            let lists: [[Int]?] = [day.hours, day.activeMinutes, day.sameFinger, day.misses, day.trips, day.touches]
             for case let counts? in lists { sum += counts.reduce(0, +) }
             if let routes = day.routes { sum += routes.values.reduce(0, +) }
+            if let trackpad = day.trackpad { sum += trackpad.values.reduce(0, +) }
         }
         return UInt32(clamping: sum)
+    }
+
+    /// The version of one of this Mac's own days. What was noted about the batteries only ever grows as well.
+    private func version(on day: String) -> UInt32 {
+        let noted = UInt32(file.battery?[day]?.count ?? 0)
+        return Self.version(file.days[day], file.away?[day]).addingReportingOverflow(noted).partialValue
     }
 
     /// That number, as far as there is one yet.
@@ -456,7 +482,7 @@ public final class CountsStore {
     func wants(_ page: PageName) -> Bool {
         if page.mac == ownNumber {
             let day = PageName.key(page.day)
-            return page.day != 0 && page.version > Self.version(file.days[day], file.away?[day])
+            return page.day != 0 && page.version > version(on: day)
         }
         return others[String(page.mac)]?.versions[String(page.day)] != page.version
     }
@@ -468,6 +494,7 @@ public final class CountsStore {
             guard let shared = try? JSONDecoder().decode(SharedDay.self, from: content) else { return false }
             file.days[day] = shared.here
             if let away = shared.away { file.away = (file.away ?? [:]).merging([day: away]) { $1 } }
+            if let battery = shared.battery, battery.count > file.battery?[day]?.count ?? 0 { file.battery = (file.battery ?? [:]).merging([day: battery]) { $1 } }
         } else {
             var other = others[String(page.mac)] ?? Other()
             if page.day == 0 {
@@ -477,6 +504,7 @@ public final class CountsStore {
                 guard let shared = try? JSONDecoder().decode(SharedDay.self, from: content) else { return false }
                 other.days[day] = shared.here
                 other.away[day] = shared.away
+                if let battery = shared.battery { other.battery = (other.battery ?? [:]).merging([day: battery]) { $1 } }
             }
             other.versions[String(page.day)] = page.version
             file.others = others.merging([String(page.mac): other]) { $1 }
@@ -499,7 +527,7 @@ public final class CountsStore {
         let recent = Set(file.days.keys).union((file.away ?? [:]).keys).compactMap(PageName.number).filter { $0 > today - days }
         return [PageName(mac: mac, day: 0, version: file.titleVersion ?? 1)] + recent.sorted(by: >).map { number in
             let day = PageName.key(number)
-            return PageName(mac: mac, day: number, version: Self.version(file.days[day], file.away?[day]))
+            return PageName(mac: mac, day: number, version: version(on: day))
         }
     }
 
@@ -509,9 +537,70 @@ public final class CountsStore {
         encoder.outputFormatting = .sortedKeys
         let day = PageName.key(page.day)
         if page.day == 0 { return try? encoder.encode(file.title) }
-        var shared = SharedDay(here: file.days[day], away: file.away?[day])
+        var shared = SharedDay(here: file.days[day], away: file.away?[day], battery: file.battery?[day])
         shared.here?.forgetRareRuns()
         return try? encoder.encode(shared)
+    }
+
+    // MARK: The Toucan2's batteries
+
+    /// More than a day has, but few enough for the day to fit on a page of the keyboard.
+    static let batteryNotesPerDay = 200
+
+    /// Notes how full the batteries are, where that differs from the last time or an hour has passed. False if there
+    /// was nothing to note.
+    @discardableResult
+    public func note(_ batteries: Batteries, build: UInt32, at date: Date = Date(), calendar: Calendar = .current) -> Bool {
+        let day = Self.dayKey(date, calendar: calendar), last = file.battery?[day]?.last
+        let known = { (level: Int?, at: Int) -> Int in level ?? last?[at] ?? -1 }  // a half that dropped out is as full as it was
+        let minute = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+        var cables = batteries.cables
+        if batteries.right == nil { cables |= (last?[3] ?? 0) & Batteries.rightBits }
+        let row = [minute, known(batteries.left, 1), known(batteries.right, 2), cables, Int(build)]
+        guard max(row[1], row[2]) >= 0, file.battery?[day]?.count ?? 0 < Self.batteryNotesPerDay else { return false }
+        if let last {
+            let passed = abs(minute - last[0]), moved = max(abs(row[1] - last[1]), abs(row[2] - last[2])) >= 2
+            guard row[3...] != last[3...] || passed >= 60 || moved && passed >= 5 else { return false }
+        }
+        file.battery = file.battery ?? [:]
+        file.battery?[day, default: []].append(row)
+        save()
+        return true
+    }
+
+    /// Everything noted about the batteries, at any of your Macs, oldest first.
+    public func batteryReadings(calendar: Calendar = .current) -> [BatteryReading] {
+        var noted = [file.battery ?? [:]]
+        for other in others.values { noted.append(other.battery ?? [:]) }
+        var readings: [BatteryReading] = []
+        for days in noted {
+            for (day, rows) in days {
+                guard let start = Self.start(of: day, calendar) else { continue }
+                for row in rows { if let reading = BatteryReading(row, on: start) { readings.append(reading) } }
+            }
+        }
+        return readings.sorted { $0.at < $1.at }
+    }
+
+    private static func start(of day: String, _ calendar: Calendar) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        return parts.count == 3 ? calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) : nil
+    }
+
+    /// Minutes of typing between two moments, at any of your Macs. They are only known by the hour.
+    public func activeMinutes(from: Date, to: Date, calendar: Calendar = .current) -> Int {
+        let first = Self.dayKey(from, calendar: calendar), last = Self.dayKey(to, calendar: calendar)
+        var minutes = 0
+        for part in parts(.all) where !part.away {
+            for (day, counts) in part.days where day >= first && day <= last {
+                guard let active = counts.activeMinutes, let start = Self.start(of: day, calendar) else { continue }
+                for (hour, n) in active.enumerated() {
+                    let began = start.addingTimeInterval(Double(hour) * 3600)
+                    if began.addingTimeInterval(3600) > from, began < to { minutes += n }
+                }
+            }
+        }
+        return minutes
     }
 
     var erasePages: Bool { file.erasePages == true }
@@ -589,11 +678,17 @@ public final class CountsStore {
     }
 
     /// The days an app was listening on.
-    private func watched(_ period: Period, _ source: Source, now: Date) -> [(day: String, counts: Day)] {
+    func watched(_ period: Period, _ source: Source, now: Date) -> [(day: String, counts: Day)] {
         let wanted = dayKeys(period, now: now)
         return parts(source).filter { !$0.away }.flatMap { part in
             part.days.filter { wanted?.contains($0.key) ?? true }.map { (day: $0.key, counts: $0.value) }
         }
+    }
+
+    private static func add(_ row: [Int], to total: inout [Int]?) {
+        var sum = total ?? []
+        add(row, to: &sum)
+        total = sum
     }
 
     private static func add(_ row: [Int], to total: inout [Int]) {

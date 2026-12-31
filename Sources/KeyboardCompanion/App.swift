@@ -111,7 +111,8 @@ struct KeyboardCompanionApp: App {
             exit(0)
         }
         if let flag = arguments.firstIndex(of: "--render"), flag + 1 < arguments.count {
-            Previews.render(to: URL(fileURLWithPath: arguments[flag + 1]), only: flag + 2 < arguments.count ? arguments[flag + 2] : nil)
+            Previews.render(to: URL(fileURLWithPath: arguments[flag + 1]), only: flag + 2 < arguments.count ? arguments[flag + 2] : nil,
+                            named: flag + 3 < arguments.count ? arguments[flag + 3] : "")
             exit(0)
         }
         if let flag = arguments.firstIndex(of: "--overlay-test") {
@@ -170,16 +171,17 @@ struct KeyboardCompanionApp: App {
 /// Writes pictures of each screen, using the built-in sample keymap and made-up totals, so
 /// the screens can be checked without the keyboard. Each is drawn in a real (off-screen)
 /// window, in Dark and Light (or `only` one of them), so controls and colours look as they do
-/// in the app.
+/// in the app. `named`: only those whose name begins like that.
 @MainActor
 enum Previews {
-    static func render(to folder: URL, only: String? = nil) {
+    static func render(to folder: URL, only: String? = nil, named: String = "") {
         NSApplication.shared.setActivationPolicy(.accessory)
         let model = CompanionModel(demo: true)
         for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] where only == nil || only == name {
             let out = folder.appendingPathComponent(name)
             try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             func save<V: View>(_ view: V, _ file: String, window: Bool = true) {
+                guard file.hasPrefix(named) else { return }
                 let content = view.environmentObject(model)
                     .background(window ? Color(nsColor: .windowBackgroundColor) : Color.clear)
                 let host = NSHostingView(rootView: content)
@@ -211,6 +213,8 @@ enum Previews {
         floating(LayerOverlay(layer: 5, model: model), "overlay-fun")
         floating(LayerOverlay(layer: 4, model: model), "overlay-sym")
         floating(LayerOverlay(layer: 2, model: model), "overlay-nav")
+        floating(LayerOverlay(layer: 5, model: model, board: .toucan), "overlay-fun-toucan2")
+        floating(LayerOverlay(layer: 3, model: model, board: .toucan), "overlay-boot-toucan2")
         window(AlacrittyLines(), "alacritty-lines")
         window(HStack(spacing: 12) { ForEach([0, 1, 4, 12], id: \.self) { Image(nsImage: MenuIcon.image(isReady: $0 != 1, waiting: $0)).border(Color.gray.opacity(0.3)) } }.padding(12), "menu-icon")
         func picker(_ state: ClipboardModel.Picker, _ name: String) {
@@ -246,7 +250,11 @@ enum Previews {
         floating(Badge(text: "Num on · Caps Word", color: Theme.layer(1)), "badge")
         floating(Badge(text: "Recording · Nav on", color: .red), "badge-recording")
         floating(Badge(text: "The picture didn't reach studio-mini: its host key isn't known on this Mac", color: Theme.warning), "badge-note")
+        floating(Badge(text: "Left half is low (18%), charge it tonight", color: Theme.warning), "badge-battery")
         window(MenuView(), "menu")
+        model.pretendInUse(.toucan)
+        window(MenuView(), "menu-toucan2")
+        model.pretendInUse(.piantor)
         SheetExport.writePDF(KeymapContent(model: model), to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("piantor-sheet-preview.pdf"))
         let practice = PracticeModel(demo: true)
         practice.begin(keymap: model.shownKeymap)
@@ -260,8 +268,9 @@ enum Previews {
         practice.showForPreview("(", records: ["(": record, "=": quick, "{": record])
         /// The app's window showing one section, at the size it opens with.
         func main(_ section: AppSection, _ name: String, period: CountsStore.Period = .week, source: CountsStore.Source = .all, mode: HeatmapMode = .presses,
-                  board: Keyboard? = nil, layer: Int = 0, updater: FirmwareUpdater? = nil) {
+                  board: Keyboard? = nil, layer: Int = 0, updater: FirmwareUpdater? = nil, days: Int? = nil, batteries: Batteries? = nil) {
             model.section = section
+            if section == .battery { model.pretendBatteries(days: days ?? 45, now: batteries) }
             window(MainView(period: period, source: source, board: board, mode: mode, layer: layer)
                 .frame(width: 1280, height: 820)
                 .environmentObject(practice)
@@ -294,6 +303,21 @@ enum Previews {
         main(.practice, "practice")
         main(.habits, "habits")
         window(HabitsView().frame(width: 1067, height: 1240), "habits-whole")
+        main(.trackpad, "trackpad")
+        func trackpad(_ name: String, _ store: CountsStore? = nil) {
+            window(TrackpadView(period: .constant(.week), source: .constant(.all), pretend: store).frame(width: 1067, height: 1390), name)
+        }
+        trackpad("trackpad-whole")
+        // Its first days, with firmware that counts less, and nothing yet.
+        for (name, weeks, more) in [("trackpad-new", 1, true), ("trackpad-older", 1, false), ("trackpad-none", 0, false)] {
+            let store = CountsStore(url: nil)
+            Sample.addTrackpad(to: store, weeks: weeks, more: more)
+            trackpad(name, store)
+        }
+        main(.battery, "battery")
+        window(BatteryView(hovered: Date().addingTimeInterval(-12.8 * 86400)).frame(width: 1067, height: 820), "battery-pointer")
+        main(.battery, "battery-new", days: 1)
+        main(.battery, "battery-cables", batteries: Batteries(left: 99, right: 95, leftCable: .full, rightCable: .charging))
         main(.settings, "settings")
         model.dictation.pretend(.idle, readiness: .microphoneDenied)
         main(.settings, "settings-no-microphone")
@@ -302,8 +326,12 @@ enum Previews {
         model.dictation.pretend(.idle)
         main(.update, "update")
         main(.update, "update-by-hand", updater: FirmwareUpdater(preview: .waitingForDrive(byHand: true)))
+        model.pretendInUse(.toucan)
         main(.update, "update-toucan", updater: FirmwareUpdater(preview: .reconnecting, of: .toucan))
+        model.pretendInUse(.piantor)
         main(.update, "update-right-half", updater: FirmwareUpdater(preview: .waitingForRight, of: .toucan))
+        model.pretendOtherRightHalf()
+        main(.update, "update-right-differs")
     }
 }
 

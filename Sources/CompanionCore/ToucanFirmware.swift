@@ -53,8 +53,21 @@ public enum ToucanFirmware {
     /// The number a firmware built from this folder reports about itself. Nil if a file can't be read.
     public static func fingerprint(_ folder: URL) -> UInt32? { fingerprint(folder, of: sources(folder)) }
 
-    /// The same for what the right half is built from: ZMK, the keyboard's own parts, and the settings.
-    public static func rightHalf(_ folder: URL) -> UInt32? { fingerprint(folder, of: ["config/toucan.conf", "config/west.yml"]) }
+    /// The same for what the right half is built from: ZMK, the keyboard's own parts, the settings, and its battery and cable.
+    public static func rightHalf(_ folder: URL) -> UInt32? { fingerprint(folder, of: rightHalfFiles) }
+
+    /// What the right half is built from, but for the keymap, which only the left one uses. The build has the same list
+    /// (RIGHT_HALF_FILES in module/CMakeLists.txt).
+    public static let rightHalfFiles = ["config/toucan.conf", "config/toucan_right.conf", "config/west.yml", "module/src/battery_curve.c", "module/src/cable.c",
+                                        "module/src/cable.h", "module/src/fingers.c", "module/src/fingers.h", "module/src/from_right.h", "module/src/tell_left.c",
+                                        "module/src/touch_map.c", "module/src/touch_map.h", "module/src/tps43.patch", "module/src/trackpad_settings.h", "module/src/trackpad_try.c", "module/trackpad.overlay"]
+
+    /// Whether the right half needs new firmware too. `says` is what it says it has, 0 if that isn't known: then it goes by
+    /// what this Mac last put on it.
+    public static func rightNeedsIt(_ wanted: UInt32?, says: UInt32, put: Int) -> Bool {
+        guard let wanted else { return true }
+        return says != 0 ? says != wanted : put != Int(wanted)
+    }
 
     private static func fingerprint(_ folder: URL, of files: [String]) -> UInt32? {
         guard !files.isEmpty else { return nil }

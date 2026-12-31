@@ -70,6 +70,20 @@ public enum KeymapGuide {
         return ways.isEmpty ? "" : ways.joined(separator: ", or ")
     }
 
+    /// How to go a page down and up from the keys, such as "Hold ⌫ for Nav: “M” is page down and “.” is page up". Nil if
+    /// the keymap has no such keys.
+    public static func pageKeys(keymap: [[UInt16]], cols: Int) -> String? {
+        guard let base = keymap.first else { return nil }
+        let board = Layout.keys(for: keymap, cols: cols).map { Layout.position($0, cols: cols) }
+        for layer in keymap.indices.dropFirst() {
+            func key(_ code: UInt16) -> Int? { board.first { $0 < keymap[layer].count && keymap[layer][$0] == code } }
+            guard let down = key(0x4E), let up = key(0x4B), let hold = holdPositions(for: layer, base: base).min() else { continue }
+            func name(_ at: Int) -> String { Keycodes.label(base[at]).main }
+            return "Hold \(name(hold)) for \(Keycodes.layerName(layer)): “\(name(down))” is page down and “\(name(up))” is page up"
+        }
+        return nil
+    }
+
     /// The presses that put the keyboard in flashing mode by hand, one step per line, worked out
     /// from the keymap it last reported. Nil if the keymap has no way there.
     public static func flashingSteps(keymap: [[UInt16]], keys: [PhysicalKey], cols: Int) -> [String]? {
