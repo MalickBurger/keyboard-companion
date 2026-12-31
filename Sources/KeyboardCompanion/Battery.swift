@@ -4,10 +4,13 @@ import SwiftUI
 
 /// How full the Toucan2's two batteries are, how long they will last, and how long each charge did.
 struct BatteryView: View {
-    enum Span: String, CaseIterable { case month = "Last 30 days", all = "All time" }
+    typealias Span = BatteryHistory.Span
 
     @EnvironmentObject private var model: CompanionModel
-    @State private var span = Span.month
+    @AppStorage("batterySpan") private var chosen = Span.week
+    /// Set for the preview pictures.
+    var showing: Span?
+    private var span: Span { showing ?? chosen }
     /// Where the pointer is; set from the start for the preview pictures.
     @State var hovered: Date?
 
@@ -19,7 +22,7 @@ struct BatteryView: View {
         let _ = model.totalsVersion
         let history = model.batteryHistory
         Page(title: "Battery", note: "How long the two halves of the Toucan2 last · all your Macs together") {
-            Segmented(selection: $span).frame(width: 258)
+            Segmented(selection: showing.map { .constant($0) } ?? $chosen).frame(width: 390)
         } content: {
             HStack(spacing: Theme.gap) {
                 ForEach(Batteries.Half.allCases, id: \.self) { half in
@@ -63,10 +66,7 @@ struct BatteryView: View {
     // MARK: Over time
 
     private func chart(_ history: BatteryHistory) -> some View {
-        let first = history.charges.first?.from.at ?? history.asOf
-        // A week at least, so that the first days don't fill the whole width.
-        let week = history.asOf.addingTimeInterval(-7 * 86400), month = history.asOf.addingTimeInterval(-30 * 86400)
-        let from = min(week, span == .month ? max(first, month) : first)
+        let from = history.start(of: span)
         let shown = history.charges.filter { $0.to.at >= from }
         return Card(title: "How full they are",
                     info: "The numbers come from the voltage, so take them as give or take 10%. A new line starts where a half was charged. On the cable a half reads too high, so that isn't drawn. When nothing said that there was a cable, a rise of ten or more counts as a charge. A half only charges with its power switch on.") {
@@ -97,15 +97,21 @@ struct BatteryView: View {
                     RuleMark(x: .value("Time", hovered))
                         .foregroundStyle(Color.secondary)
                         .lineStyle(StrokeStyle(lineWidth: 1))
-                        .annotation(position: .top, overflowResolution: .init(x: .fit, y: .fit)) { tip(at: hovered, history) }
+                        .annotation(position: .top, overflowResolution: .init(x: .fit, y: .fit)) { tip(at: hovered, history, from: from) }
                 }
             }
             .chartXSelection(value: $hovered)
             .chartXScale(domain: from...history.asOf)
             .chartYScale(domain: 0...100)
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 7)) { value in
-                    AxisValueLabel { Text((value.as(Date.self) ?? from).formatted(.dateTime.day().month(.abbreviated))) }
+                if let hours = history.hours(of: span) {
+                    AxisMarks(values: hours) { value in
+                        AxisValueLabel(anchor: .top) { Text((value.as(Date.self) ?? from).formatted(.dateTime.hour().minute())) }
+                    }
+                } else {
+                    AxisMarks(values: span == .week ? .stride(by: .day) : .automatic(desiredCount: 7)) { value in
+                        AxisValueLabel { Text((value.as(Date.self) ?? from).formatted(.dateTime.day().month(.abbreviated))) }
+                    }
                 }
             }
             .chartYAxis {
@@ -117,6 +123,8 @@ struct BatteryView: View {
             .overlay {
                 if history.charges.isEmpty {
                     Text("The lines start once you type on the Toucan2 with this app open.").foregroundStyle(.secondary)
+                } else if shown.isEmpty {
+                    Text("Nothing in the last \(span.rawValue). The levels come in while the Toucan2 is on and this app is open.").foregroundStyle(.secondary)
                 }
             }
         }
@@ -129,12 +137,12 @@ struct BatteryView: View {
         }
     }
 
-    private func tip(at date: Date, _ history: BatteryHistory) -> ChartTip {
+    private func tip(at date: Date, _ history: BatteryHistory, from: Date) -> ChartTip {
         var lines: [String] = []
         for half in Batteries.Half.allCases {
             if let level = history.level(half, at: date) { lines.append("\(half.rawValue) \(level)%") }
         }
-        if let update = history.updates.first(where: { Calendar.current.isDate($0, inSameDayAs: date) }) {
+        if let update = history.update(at: date, since: from) {
             lines.append("New firmware at \(update.formatted(date: .omitted, time: .shortened))")
         }
         return ChartTip(title: date.formatted(.dateTime.weekday(.wide).day().month(.wide).hour().minute()), lines: lines)
@@ -142,7 +150,7 @@ struct BatteryView: View {
 
     /// The part of a charge that shows, with no more points than can be told apart.
     private static func drawn(_ charge: BatteryHistory.Charge, from: Date) -> [BatteryHistory.Point] {
-        let points = charge.points.filter { $0.at >= from }, step = max(1, points.count / 80)
+        let points = BatteryHistory.line(of: charge, from: from), step = max(1, points.count / 80)
         return points.enumerated().filter { $0.offset % step == 0 || $0.offset == points.count - 1 }.map(\.element)
     }
 

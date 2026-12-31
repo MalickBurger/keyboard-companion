@@ -67,7 +67,11 @@ public struct TrackpadTrips: Equatable, Sendable {
     public subscript(reason: Reason) -> Int { counts[reason.rawValue] }
 
     /// From the last key to the trackpad and from there to the next key, for one trip, and on the trackpad; in seconds.
-    public var way: Double? { count < TrackpadTotals.enough ? nil : Double(counts[4] + counts[5]) / 100 / Double(count) }
+    public var way: Double? {
+        guard count >= TrackpadTotals.enough else { return nil }
+        let seconds = Double(counts[4] + counts[5]) / 100
+        return seconds / Double(count)
+    }
     public var stay: Double? { count < TrackpadTotals.enough ? nil : Double(counts[6]) / 10 / Double(count) }
     /// All of the time between keys and trackpad, in minutes.
     public var minutes: Double { Double(counts[4] + counts[5]) / 6000 }

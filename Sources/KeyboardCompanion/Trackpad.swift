@@ -122,7 +122,8 @@ private struct TrendCard: View {
     private var chart: some View {
         let points = history.points, values = points.map { $0.totals.value(measure) }, last = max(points.count - 1, 0)
         let known = values.compactMap { $0 }
-        let middle = ((known.min() ?? 0) + (known.max() ?? 0)) / 2, range = max((known.max() ?? 0) - (known.min() ?? 0), measure.leastRange)
+        let lowest: Double = known.min() ?? 0, highest: Double = known.max() ?? 0
+        let middle = (lowest + highest) / 2, range = max(highest - lowest, measure.leastRange)
         let bottom = max(0, middle - 0.7 * range)
         return Chart {
             ForEach(points.indices, id: \.self) { at in
@@ -484,8 +485,11 @@ private struct Spark: View {
         GeometryReader { area in
             let steps = max(values.count - 1, 7), empty = steps - (values.count - 1)
             let top = max(values.compactMap { $0 }.max() ?? 0, 0.001)
-            let place = { (at: Int, value: Double) in
-                CGPoint(x: 5 + (area.size.width - 10) * CGFloat(at + empty) / CGFloat(steps), y: 5 + (area.size.height - 10) * CGFloat(1 - value / top))
+            let width: CGFloat = area.size.width - 10, height: CGFloat = area.size.height - 10
+            let place = { (at: Int, value: Double) -> CGPoint in
+                let across: CGFloat = width * CGFloat(at + empty) / CGFloat(steps)
+                let down: CGFloat = height * CGFloat(1 - value / top)
+                return CGPoint(x: 5 + across, y: 5 + down)
             }
             let shown = hovered ?? values.lastIndex { $0 != nil }
             Path { path in
@@ -501,7 +505,8 @@ private struct Spark: View {
             Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
                 switch phase {
                 case let .active(point):
-                    let at = Int(((point.x - 5) / max(area.size.width - 10, 1) * CGFloat(steps)).rounded()) - empty
+                    let across: CGFloat = (point.x - 5) / max(width, 1)
+                    let at = Int((across * CGFloat(steps)).rounded()) - empty
                     hovered = values.indices.contains(at) ? at : nil
                 case .ended: hovered = nil
                 }

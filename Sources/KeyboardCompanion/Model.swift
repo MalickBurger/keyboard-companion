@@ -240,6 +240,7 @@ final class CompanionModel: ObservableObject {
         let opener = Opener(pictures: clipboard.pictures)
         opener.news = { [weak self] in self?.show($0) }
         Doorbell.listen { opener.open($0, from: $1) }
+        Task { [weak self] in await self?.lookForBuilder() }  // so that the Firmware page knows from the start
         let windowShot = WindowShot()
         windowShot.news = { [weak self] news in
             if case .taken = news { self?.showNote(news.text, for: 2, color: Theme.good) } else { self?.showNote(news.text, for: 8) }
@@ -670,6 +671,16 @@ final class CompanionModel: ObservableObject {
     }
     /// The Toucan2's folder, next to the Piantor's; nil where there is none.
     var toucanFolder: URL? { ToucanFirmware.folder(userspace: userspacePath) }
+    /// The Docker that builds the Toucan2's firmware, by its name; nil where only GitHub does.
+    @Published private(set) var toucanBuilder: String?
+
+    func lookForBuilder() async {
+        guard !demo else { return }
+        let found = if let toucanFolder { await ToucanFirmware.builder(toucanFolder) } else { String?.none }
+        if found != toucanBuilder { toucanBuilder = found }
+    }
+    /// For the pictures of the screens.
+    func pretendBuilder(_ name: String?) { if demo { toucanBuilder = name } }
 
     private let timingCache = FileCache<[Int: Int]>()
     private let shortcutCache = FileCache<(combos: [KeymapGuide.Shortcut], overrides: [KeymapGuide.Shortcut])>()

@@ -139,6 +139,10 @@ struct KeyboardCompanionApp: App {
             DictationTest.run()
             exit(0)
         }
+        if let flag = arguments.firstIndex(of: "--build-test"), flag + 1 < arguments.count {
+            BuildTest.run(log: URL(fileURLWithPath: arguments[flag + 1]))
+            exit(0)
+        }
         if let flag = arguments.firstIndex(of: "--icon"), flag + 1 < arguments.count {
             AppIcon.write(iconset: URL(fileURLWithPath: arguments[flag + 1]))
             exit(0)
@@ -315,7 +319,8 @@ enum Previews {
             trackpad(name, store)
         }
         main(.battery, "battery")
-        window(BatteryView(hovered: Date().addingTimeInterval(-12.8 * 86400)).frame(width: 1067, height: 820), "battery-pointer")
+        for span in BatteryHistory.Span.allCases { window(BatteryView(showing: span).frame(width: 1067, height: 620), "battery-\(span)") }
+        window(BatteryView(showing: .month, hovered: Date().addingTimeInterval(-12.8 * 86400)).frame(width: 1067, height: 820), "battery-pointer")
         main(.battery, "battery-new", days: 1)
         main(.battery, "battery-cables", batteries: Batteries(left: 99, right: 95, leftCable: .full, rightCable: .charging))
         main(.settings, "settings")
@@ -327,11 +332,41 @@ enum Previews {
         main(.update, "update")
         main(.update, "update-by-hand", updater: FirmwareUpdater(preview: .waitingForDrive(byHand: true)))
         model.pretendInUse(.toucan)
+        main(.update, "update-toucan-github")
+        model.pretendBuilder("my-server")
+        main(.update, "update-toucan-docker")
         main(.update, "update-toucan", updater: FirmwareUpdater(preview: .reconnecting, of: .toucan))
         model.pretendInUse(.piantor)
         main(.update, "update-right-half", updater: FirmwareUpdater(preview: .waitingForRight, of: .toucan))
         model.pretendOtherRightHalf()
         main(.update, "update-right-differs")
+    }
+}
+
+/// Gets the Toucan2's firmware as the Firmware page does, without putting it on. Opened from Finder an app has fewer
+/// settings than in a terminal, and may not reach another computer; so this can be tried with `open --args`, too.
+enum BuildTest {
+    static func run(log: URL) {
+        var lines: [String] = []
+        let lock = NSLock(), done = DispatchSemaphore(value: 0)
+        let write: @Sendable (String) -> Void = { line in
+            lock.withLock { lines.append(line) }
+            print(line)
+        }
+        Task.detached {
+            let start = Date(), folder = await MainActor.run { CompanionModel(demo: true).toucanFolder }
+            if let folder {
+                let builder = await ToucanFirmware.builder(folder)
+                write("\(folder.path), with \(builder ?? "GitHub")")
+                do {
+                    let files = try await ToucanFirmware.get(folder, builder: builder, log: write)
+                    write("got \(files.left.lastPathComponent) and \(files.right.lastPathComponent) in \(Int(Date().timeIntervalSince(start).rounded())) s")
+                } catch { write("failed: \(error)") }
+            } else { write("no folder") }
+            done.signal()
+        }
+        while done.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        lock.withLock { try? lines.joined(separator: "\n").write(to: log, atomically: true, encoding: .utf8) }
     }
 }
 

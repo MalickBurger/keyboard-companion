@@ -47,6 +47,21 @@ public struct BatteryHistory: Equatable, Sendable {
         public var wholeDays: Double? { used >= 20 && days >= 1 ? days * 100 / Double(used) : nil }
     }
 
+    /// How far back to look.
+    public enum Span: String, CaseIterable, Sendable {
+        case halfDay = "12 hours", day = "24 hours", week = "7 days", month = "30 days", all = "All time"
+
+        public var days: Double? {
+            switch self {
+            case .halfDay: 0.5
+            case .day: 1
+            case .week: 7
+            case .month: 30
+            case .all: nil
+            }
+        }
+    }
+
     /// A half stops somewhere below this.
     static let empty = 5
     /// How much has to be used, and for how many days, before that says how fast it goes.
@@ -139,6 +154,48 @@ public struct BatteryHistory: Equatable, Sendable {
     }
 
     public func daysLeft(_ half: Half) -> Double? { runsOut(half).map { max(0, $0.timeIntervalSince(asOf) / 86400) } }
+
+    /// Where a span begins. All of it is a week at least, so that the first days don't fill the whole width.
+    public func start(of span: Span) -> Date {
+        if let days = span.days { return asOf.addingTimeInterval(-days * 86400) }
+        return min(charges.first?.from.at ?? asOf, asOf.addingTimeInterval(-7 * 86400))
+    }
+
+    /// The hours to name below a day or less: even ones, and none so near the edge that it wouldn't fit. Nil for longer.
+    public func hours(of span: Span, calendar: Calendar = .current) -> [Date]? {
+        guard let days = span.days, days <= 1 else { return nil }
+        let start = start(of: span), edge = days * 86400 / 40, every = span == .halfDay ? 2 : 4
+        guard let first = calendar.dateInterval(of: .hour, for: start)?.start else { return [] }
+        // In small steps, here and below, for Swift 6.2.
+        let earliest = start.addingTimeInterval(edge), latest = asOf.addingTimeInterval(-edge)
+        let last = Int(days * 24) + 1
+        var hours: [Date] = []
+        for hour in 0...last {
+            let at = first.addingTimeInterval(Double(hour) * 3600)
+            guard at >= earliest, at <= latest else { continue }
+            if calendar.component(.hour, from: at) % every == 0 { hours.append(at) }
+        }
+        return hours
+    }
+
+    /// The line of a charge from a moment on. One that began before that comes in at the edge, as high as it was then.
+    public static func line(of charge: Charge, from start: Date) -> [Point] {
+        guard let next = charge.points.firstIndex(where: { $0.at >= start }) else { return [] }
+        let points = Array(charge.points[next...])
+        guard next > 0, points[0].at > start else { return points }
+        let before = charge.points[next - 1], after = points[0]
+        let part = start.timeIntervalSince(before.at) / after.at.timeIntervalSince(before.at)
+        let change: Double = Double(after.level - before.level) * part
+        var line = [Point(at: start, level: before.level + Int(change.rounded()))]
+        line += points
+        return line
+    }
+
+    /// The new firmware that a moment on the chart is about: within a 60th of what is shown, and half a day at most.
+    public func update(at date: Date, since start: Date) -> Date? {
+        let near = min(43200, asOf.timeIntervalSince(start) / 60)
+        return updates.filter { abs($0.timeIntervalSince(date)) <= near }.min { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) }
+    }
 
     /// How full a half was at a moment: as at the last reading before it.
     public func level(_ half: Half, at date: Date) -> Int? {

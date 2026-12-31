@@ -191,13 +191,22 @@ public enum Sample {
             let weekday = Calendar.current.component(.weekday, from: day)
             if weekday == 1 || back % 17 == 9 { continue }
             var c = CollectedTotals(layers: 0, positions: 0)
-            let busy = (weekday == 7 ? 0.4 : 1) * (0.8 + Double(back * 7 % 11) / 25)
+            // In small steps, here and below, for Swift 6.2.
+            let weekend: Double = weekday == 7 ? 0.4 : 1
+            let varied = Double(back * 7 % 11) / 25
+            let busy: Double = weekend * (0.8 + varied)
             // From 1 at the start to 0 now, a little uneven.
-            let early = Double(back) / Double(7 * weeks) + Double(back * 5 % 7 - 3) / 40
+            var early = Double(back) / Double(7 * weeks)
+            early += Double(back * 5 % 7 - 3) / 40
             func n(_ usual: Double) -> UInt16 { UInt16(max(0, (usual * busy).rounded())) }
             let aims = 260.0
-            c.trackpad = [n(aims), n(aims * (0.13 + 0.16 * early)), n(aims * (0.55 + 0.5 * early)), n(aims * (34 + 22 * early)), n(48), n(9), n(212),
-                          n(180), n(74), n(74 * (0.16 + 0.12 * early)), n(180 * (0.05 + 0.05 * early)), n(16)]
+            let overshoots: Double = 0.13 + 0.16 * early
+            let corrections: Double = 0.55 + 0.5 * early
+            let settling: Double = 34 + 22 * early
+            let caught: Double = 0.16 + 0.12 * early
+            let turnedBack: Double = 0.05 + 0.05 * early
+            let usual: [Double] = [aims, aims * overshoots, aims * corrections, aims * settling, 48, 9, 212, 180, 74, 74 * caught, 180 * turnedBack, 16]
+            c.trackpad = usual.map(n)
             if more { c.trackpadMore = trackpadMore(aims: aims, early: early, n) }
             store.add(c, on: day)
         }
@@ -208,20 +217,34 @@ public enum Sample {
         for long in [false, true] {
             for way in [0.31, 0.27, 0.2, 0.22] {
                 let all = aims * way * (long ? 0.42 : 0.58)
-                let far = long ? 0.16 + 0.2 * early + (way == 0.31 ? 0.09 : 0) : 0.09
-                let short = long ? 0.07 : 0.12 + (way == 0.2 ? 0.08 : 0), aside = 0.06
-                more += [n(all * (1 - far - short - aside)), n(all * short), n(all * far), n(all * aside)]
+                var far = 0.09, short = 0.07
+                let aside = 0.06
+                if long {
+                    far = 0.16 + 0.2 * early
+                    if way == 0.31 { far += 0.09 }
+                } else {
+                    short = 0.12
+                    if way == 0.2 { short += 0.08 }
+                }
+                let there: Double = 1 - far - short - aside
+                let ends: [Double] = [there, short, far, aside]
+                more += ends.map { n(all * $0) }
             }
         }
         let trips = 118.0
-        more += [n(trips * 0.6), n(trips * 0.22), n(trips * 0.07), n(trips * 0.11), n(trips * 71), n(trips * 64), n(trips * 23)]
+        let ofTrips: [Double] = [0.6, 0.22, 0.07, 0.11, 71, 64, 23]
+        more += ofTrips.map { n(trips * $0) }
         let touches = 620.0
-        more += [n(touches), n(touches * 0.005), n(touches * 0.034), n(touches * 0.008), n(touches * 0.027)]
+        let ofTouches: [Double] = [1, 0.005, 0.034, 0.008, 0.027]
+        more += ofTouches.map { n(touches * $0) }
         for row in 0..<TouchMap.rows {
             for column in 0..<TouchMap.columns {
                 // Most of it a little right of the middle and low, where a finger rests.
-                let x = (Double(column) - 3.4) / 1.9, y = (Double(row) - 2.9) / 1.6
-                more.append(n(touches * (0.02 + 0.5 * exp(-(x * x + y * y) / 2))))
+                let x: Double = (Double(column) - 3.4) / 1.9
+                let y: Double = (Double(row) - 2.9) / 1.6
+                let away: Double = x * x + y * y
+                let share: Double = 0.02 + 0.5 * exp(-away / 2)
+                more.append(n(touches * share))
             }
         }
         return more

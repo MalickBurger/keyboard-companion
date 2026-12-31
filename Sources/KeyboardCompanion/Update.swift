@@ -54,7 +54,7 @@ final class FirmwareUpdater: ObservableObject {
         let needsIt = ToucanFirmware.rightNeedsIt(right, says: says, put: UserDefaults.standard.integer(forKey: key))
         return FirmwareUpdate(.toucan, drive: ToucanFirmware.drive, link: link, version: { folder.flatMap(ToucanFirmware.fingerprint) }, get: {
             guard let folder else { throw ToucanFirmware.Failure.noFolder }
-            let files = try await ToucanFirmware.fetch(folder, log: log)
+            let files = try await ToucanFirmware.get(folder, builder: await ToucanFirmware.builder(folder), log: log)
             return (files.left, needsIt ? files.right : nil)
         }, rightDone: { UserDefaults.standard.set(right.map { Int($0) }, forKey: key) })
     }
@@ -80,6 +80,8 @@ struct UpdateView: View {
     }
     private var match: CompanionModel.FirmwareMatch { model.firmwareMatch(board) }
     private var step: FirmwareUpdater.Step { updater.shown(board, match) }
+    /// Whether the firmware is built from the folder as it is, rather than from what was pushed.
+    private var buildsHere: Bool { board == .piantor || model.toucanBuilder != nil }
 
     var body: some View {
         Page(title: "Firmware", note: "Puts your keymap on the keyboard") {
@@ -108,7 +110,7 @@ struct UpdateView: View {
                     Image(systemName: "folder.fill").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(((board == .piantor ? model.userspacePath : folder.path) as NSString).abbreviatingWithTildeInPath).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-                        Text(board == .toucan ? "On GitHub, when you push the main branch" : "On this Mac, from the keymap \(Firmware.keymap)").font(.caption).foregroundStyle(.secondary)
+                        Text(builtWhere).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
                     if board == .toucan { Button("Open GitHub") { NSWorkspace.shared.open(ToucanFirmware.page) } }
@@ -119,11 +121,17 @@ struct UpdateView: View {
                 }
             }
         }
+        .task(id: model.userspacePath) { await model.lookForBuilder() }
         .confirmationDialog("Update the \(board.rawValue) now?", isPresented: $confirm) {
-            Button(board == .toucan ? "Fetch and update" : "Build and update") { updater.start(model, board) }
+            Button(buildsHere ? "Build and update" : "Fetch and update") { updater.start(model, board) }
         } message: {
             Text("The keyboard stops typing for about 10 seconds. \(board == .toucan ? "Keep the cable in the left half until the app asks you to move it." : "Keep the cable in the same half until it's done.")")
         }
+    }
+
+    private var builtWhere: String {
+        if board == .piantor { return "On this Mac, from the keymap \(Firmware.keymap)" }
+        return model.toucanBuilder.map { "With Docker on \($0), or on GitHub when that can't be reached" } ?? "On GitHub, when you push the main branch"
     }
 
     private var folder: URL {
@@ -132,9 +140,10 @@ struct UpdateView: View {
     }
 
     private var stepsInfo: String {
-        "The keyboard stops typing for about 10 seconds while it restarts. Counts it hasn't handed over yet are fetched first. " + (board == .toucan
-            ? "GitHub builds the Toucan2's firmware from what you pushed. The left half has your keymap. The right half needs new firmware only now and then: the first time, and when the settings or ZMK itself changed."
-            : "The update goes to the half the cable is plugged into, so keep the cable there until it's done.")
+        let first = "The keyboard stops typing for about 10 seconds while it restarts. Counts it hasn't handed over yet are fetched first."
+        if board == .piantor { return "\(first) The update goes to the half the cable is plugged into, so keep the cable there until it's done." }
+        let built = buildsHere ? "The Toucan2's firmware is built and tested with Docker, from what is in your folder, pushed or not." : "GitHub builds the Toucan2's firmware from what you pushed."
+        return "\(first) \(built) The left half has your keymap. The right half needs new firmware only now and then: the first time, and when the settings or ZMK itself changed."
     }
 
     // MARK: Where things stand
@@ -155,7 +164,7 @@ struct UpdateView: View {
         }
         switch match {
         case .same: return ("checkmark.circle.fill", Theme.good, "Up to date", "The \(board.rawValue) runs what is in your keymap folder.")
-        case .different: return ("arrow.up.circle.fill", Theme.warning, "Changes to install", "Your keymap folder has changes that aren't on the \(board.rawValue) yet.\(board == .toucan ? " Commit and push them first: GitHub builds what is on the main branch." : "")")
+        case .different: return ("arrow.up.circle.fill", Theme.warning, "Changes to install", "Your keymap folder has changes that aren't on the \(board.rawValue) yet.\(buildsHere ? "" : " Commit and push them first: GitHub builds what is on the main branch.")")
         case .rightDiffers: return ("arrow.up.circle.fill", Theme.warning, "The right half needs it too", "The left half runs what is in your keymap folder, but the right half has other firmware. Update again, and move the cable when the app asks for it.")
         case .doesNotSay: return ("questionmark.circle.fill", .secondary, "Can't compare yet", "The firmware on the keyboard doesn't say which keymap it was built from. After the next update it does.")
         case .notConnected: return ("cable.connector.slash", .secondary, "Not connected", "Plug in the \(board.rawValue) to compare it with your keymap folder. You can also update it by hand.")
@@ -200,7 +209,7 @@ struct UpdateView: View {
 
     private var steps: [(title: String, detail: String)] {
         let piantor = board == .piantor
-        var steps: [(title: String, detail: String)] = [piantor ? ("Build", "Turns your keymap into firmware") : ("Fetch", "GitHub built it from your keymap")]
+        var steps: [(title: String, detail: String)] = [buildsHere ? ("Build", "Turns your keymap into firmware") : ("Fetch", "GitHub built it from your keymap")]
         steps += [("Restart", "The keyboard opens for flashing"), ("Copy", "The new firmware goes on"), ("Reconnect", "The keyboard comes back")]
         if !piantor { steps.append(("Right half", "Only when it needs it")) }
         return steps
